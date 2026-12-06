@@ -75,6 +75,7 @@ bool ClipboardChannel::start(HANDLE vcm, rdpContext* rdp_ctx, const std::string&
 
     ctx_->rdpcontext = rdp_ctx;
     ctx_->custom = this;
+    ctx_->useLongFormatNames = TRUE;
     ctx_->ClientCapabilities = on_client_caps;
     ctx_->ClientFormatList = on_client_format_list;
     ctx_->ClientFormatDataRequest = on_client_format_data_request;
@@ -86,9 +87,22 @@ bool ClipboardChannel::start(HANDLE vcm, rdpContext* rdp_ctx, const std::string&
         return false;
     }
 
+    // MS-RDPECLIP requires the server to send ServerCapabilities + MonitorReady
+    // before Windows mstsc.exe will send ClientCapabilities or ClientFormatList.
+    CLIPRDR_CAPABILITIES caps{};
+    CLIPRDR_GENERAL_CAPABILITY_SET gen{};
+    gen.capabilitySetType = CB_CAPSTYPE_GENERAL;
+    gen.capabilitySetLength = 12;
+    gen.version = CB_CAPS_VERSION_2;
+    gen.generalFlags = CB_USE_LONG_FORMAT_NAMES;
+    caps.cCapabilitiesSets = 1;
+    caps.capabilitySets = reinterpret_cast<CLIPRDR_CAPABILITY_SET*>(&gen);
+    ctx_->ServerCapabilities(ctx_, &caps);
+    ctx_->MonitorReady(ctx_, nullptr);
+
     running_ = true;
     watch_thread_ = std::thread(&ClipboardChannel::watch_x11_clipboard, this);
-    std::cout << "[cliprdr] Clipboard channel started\n";
+    std::cout << "[cliprdr] Clipboard channel started (ServerCapabilities + MonitorReady sent)\n";
     return true;
 }
 
@@ -104,16 +118,8 @@ void ClipboardChannel::stop() {
     }
 }
 
-UINT ClipboardChannel::on_client_caps(CliprdrServerContext* ctx, const CLIPRDR_CAPABILITIES*) {
-    CLIPRDR_CAPABILITIES caps{};
-    CLIPRDR_GENERAL_CAPABILITY_SET gen{};
-    gen.capabilitySetType = CB_CAPSTYPE_GENERAL;
-    gen.capabilitySetLength = 12;
-    gen.version = CB_CAPS_VERSION_2;
-    gen.generalFlags = CB_USE_LONG_FORMAT_NAMES;
-    caps.cCapabilitiesSets = 1;
-    caps.capabilitySets = reinterpret_cast<CLIPRDR_CAPABILITY_SET*>(&gen);
-    return ctx->ServerCapabilities(ctx, &caps);
+UINT ClipboardChannel::on_client_caps(CliprdrServerContext*, const CLIPRDR_CAPABILITIES*) {
+    return CHANNEL_RC_OK;
 }
 
 UINT ClipboardChannel::on_client_format_list(CliprdrServerContext* ctx, const CLIPRDR_FORMAT_LIST* list) {
