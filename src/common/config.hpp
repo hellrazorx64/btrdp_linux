@@ -1,0 +1,32 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+namespace linuxrdp {
+
+struct AppConfig {
+    std::string bind_address = "0.0.0.0";
+    uint16_t port = 3390;
+
+    // "auto" spawns a managed virtual X11 display; or pass ":10" to attach to an existing one.
+    std::string display = "auto";
+
+    // "auto" runs ~/.xsession or /etc/X11/Xsession; or set e.g. "xfce4-session", "startplasma-x11".
+    std::string session_cmd = "auto";
+
+    int32_t initial_width = 1920;
+    int32_t initial_height = 1080;
+
+    std::string cert_file = "certs/server.crt";
+    std::string key_file = "certs/server.key";
+
+    int32_t max_fps = 60;
+    double streaming_threshold = 0.20;
+    int32_t reconstruct_ms = 220;
+};
+
+// Loads key=value pairs from an INI/conf file (missing file is non-fatal).
+bool load_config_file(const std::string& path, AppConfig& cfg);
+
+} // namespace linuxrdp

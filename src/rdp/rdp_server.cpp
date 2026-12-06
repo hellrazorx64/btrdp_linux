@@ -1,0 +1,712 @@
+#include "rdp/rdp_server.hpp"
+
+#include "capture/x11_capture.hpp"
+#include "channels/audio.hpp"
+#include "channels/clipboard.hpp"
+#include "encoder/h264_encoder.hpp"
+#include "pipeline/activity_classifier.hpp"
+
+#include <X11/extensions/XTest.h>
+#include <freerdp/channels/channels.h>
+#include <freerdp/channels/wtsvc.h>
+#include <freerdp/codec/color.h>
+#include <freerdp/crypto/certificate.h>
+#include <freerdp/crypto/privatekey.h>
+#include <freerdp/freerdp.h>
+#include <freerdp/listener.h>
+#include <freerdp/peer.h>
+#include <freerdp/server/disp.h>
+#include <freerdp/server/rdpgfx.h>
+#include <freerdp/settings.h>
+#include <winpr/synch.h>
+#include <winpr/wtsapi.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <iostream>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+
+namespace linuxrdp {
+
+namespace {
+
+struct PeerSession {
+    freerdp_peer* peer = nullptr;
+    ServerConfig config;
+    HANDLE vcm = nullptr;
+    RdpgfxServerContext* rdpgfx = nullptr;
+    DispServerContext* disp = nullptr;
+    ClipboardChannel clipboard;
+    AudioChannel audio;
+
+    X11Capture capture;
+    H264Encoder h264;
+    ActivityClassifier classifier;
+
+    std::atomic<bool> activated{false};
+    std::atomic<bool> active{false};
+    std::atomic<bool> gfx_ready{false};
+    std::atomic<bool> avc420_supported{false};
+    std::thread render_thread;
+
+    uint16_t surface_id = 1;
+    uint32_t next_frame_id = 1;
+    std::mutex gfx_mutex;
+    std::mutex ack_mutex;
+    std::unordered_map<uint32_t, std::chrono::steady_clock::time_point> inflight_frames;
+};
+
+struct LinuxRdpContext {
+    rdpContext _p;
+    PeerSession* session;
+};
+
+inline PeerSession* get_session(rdpContext* ctx) {
+    return reinterpret_cast<LinuxRdpContext*>(ctx)->session;
+}
+
+UINT on_disp_monitor_layout(
+    DispServerContext* context,
+    const DISPLAY_CONTROL_MONITOR_LAYOUT_PDU* pdu) {
+
+    auto* session = static_cast<PeerSession*>(context->custom);
+    if (!pdu || pdu->NumMonitors == 0 || !session->rdpgfx) {
+        return CHANNEL_RC_OK;
+    }
+
+    int32_t min_x = pdu->Monitors[0].Left;
+    int32_t min_y = pdu->Monitors[0].Top;
+    int32_t max_x = pdu->Monitors[0].Left + static_cast<int32_t>(pdu->Monitors[0].Width);
+    int32_t max_y = pdu->Monitors[0].Top + static_cast<int32_t>(pdu->Monitors[0].Height);
+
+    for (UINT32 i = 1; i < pdu->NumMonitors; ++i) {
+        min_x = std::min(min_x, pdu->Monitors[i].Left);
+        min_y = std::min(min_y, pdu->Monitors[i].Top);
+        max_x = std::max(max_x, pdu->Monitors[i].Left + static_cast<int32_t>(pdu->Monitors[i].Width));
+        max_y = std::max(max_y, pdu->Monitors[i].Top + static_cast<int32_t>(pdu->Monitors[i].Height));
+    }
+
+    int32_t total_w = std::max(320, (max_x - min_x) & ~1);
+    int32_t total_h = std::max(200, (max_y - min_y) & ~1);
+
+    std::cout << "[disp] Monitor layout request: " << pdu->NumMonitors
+              << " monitor(s), total=" << total_w << "x" << total_h << "\n";
+
+    std::lock_guard<std::mutex> lock(session->gfx_mutex);
+    session->gfx_ready = false;
+
+    // Best-effort X11 framebuffer resize via xrandr (safe if driver doesn't support it).
+    if (!session->config.display.empty()) {
+        std::string cmd = "DISPLAY=" + session->config.display +
+                          " xrandr --fb " + std::to_string(total_w) + "x" +
+                          std::to_string(total_h) + " >/dev/null 2>&1";
+        (void)std::system(cmd.c_str());
+    }
+
+    if (!session->capture.reinit()) {
+        std::cerr << "[disp] X11Capture reinit failed\n";
+        return CHANNEL_RC_OK;
+    }
+    session->h264.init(session->capture.width(), session->capture.height(), session->config.max_fps);
+
+    RDPGFX_DELETE_SURFACE_PDU del_surf{};
+    del_surf.surfaceId = session->surface_id;
+    session->rdpgfx->DeleteSurface(session->rdpgfx, &del_surf);
+
+    std::vector<MONITOR_DEF> monitors;
+    monitors.reserve(pdu->NumMonitors);
+    for (UINT32 i = 0; i < pdu->NumMonitors; ++i) {
+        MONITOR_DEF m{};
+        m.left = pdu->Monitors[i].Left - min_x;
+        m.top = pdu->Monitors[i].Top - min_y;
+        m.right = m.left + static_cast<INT32>(pdu->Monitors[i].Width) - 1;
+        m.bottom = m.top + static_cast<INT32>(pdu->Monitors[i].Height) - 1;
+        m.flags = (pdu->Monitors[i].Flags & DISPLAY_CONTROL_MONITOR_PRIMARY) ? MONITOR_PRIMARY : 0;
+        monitors.push_back(m);
+    }
+
+    RDPGFX_RESET_GRAPHICS_PDU reset{};
+    reset.width = static_cast<UINT32>(session->capture.width());
+    reset.height = static_cast<UINT32>(session->capture.height());
+    reset.monitorCount = static_cast<UINT32>(monitors.size());
+    reset.monitorDefArray = monitors.data();
+    session->rdpgfx->ResetGraphics(session->rdpgfx, &reset);
+
+    RDPGFX_CREATE_SURFACE_PDU create_surf{};
+    create_surf.surfaceId = session->surface_id;
+    create_surf.width = static_cast<UINT16>(session->capture.width());
+    create_surf.height = static_cast<UINT16>(session->capture.height());
+    create_surf.pixelFormat = GFX_PIXEL_FORMAT_XRGB_8888;
+    session->rdpgfx->CreateSurface(session->rdpgfx, &create_surf);
+
+    RDPGFX_MAP_SURFACE_TO_OUTPUT_PDU map_out{};
+    map_out.surfaceId = session->surface_id;
+    map_out.outputOriginX = 0;
+    map_out.outputOriginY = 0;
+    session->rdpgfx->MapSurfaceToOutput(session->rdpgfx, &map_out);
+
+    session->gfx_ready = true;
+    return CHANNEL_RC_OK;
+}
+
+UINT on_rdpgfx_caps_advertise(
+    RdpgfxServerContext* context,
+    const RDPGFX_CAPS_ADVERTISE_PDU* capsAdvertise) {
+
+    auto* session = static_cast<PeerSession*>(context->custom);
+    RDPGFX_CAPS_CONFIRM_PDU confirm{};
+    RDPGFX_CAPSET selected{};
+
+    bool found = false;
+    for (UINT16 i = 0; i < capsAdvertise->capsSetCount; ++i) {
+        const auto& cap = capsAdvertise->capsSets[i];
+        if (cap.version == RDPGFX_CAPVERSION_81 &&
+            (cap.flags & RDPGFX_CAPS_FLAG_AVC420_ENABLED)) {
+            selected = cap;
+            selected.flags = RDPGFX_CAPS_FLAG_AVC420_ENABLED;
+            session->avc420_supported = true;
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        for (UINT16 i = 0; i < capsAdvertise->capsSetCount; ++i) {
+            const auto& cap = capsAdvertise->capsSets[i];
+            if (cap.version >= RDPGFX_CAPVERSION_10 &&
+                !(cap.flags & RDPGFX_CAPS_FLAG_AVC_DISABLED)) {
+                selected = cap;
+                selected.flags = 0;
+                session->avc420_supported = true;
+                found = true;
+                break;
+            }
+        }
+    }
+    if (!found && capsAdvertise->capsSetCount > 0) {
+        selected = capsAdvertise->capsSets[0];
+        session->avc420_supported = false;
+    }
+
+    confirm.capsSet = &selected;
+    UINT status = context->CapsConfirm(context, &confirm);
+    if (status != CHANNEL_RC_OK) {
+        std::cerr << "[rdpgfx] CapsConfirm failed: " << status << "\n";
+        return status;
+    }
+
+    // Reset graphics and create our primary surface matching the X11 capture size.
+    RDPGFX_RESET_GRAPHICS_PDU reset{};
+    reset.width = static_cast<UINT32>(session->capture.width());
+    reset.height = static_cast<UINT32>(session->capture.height());
+    reset.monitorCount = 1;
+    MONITOR_DEF monitor{};
+    monitor.left = 0;
+    monitor.top = 0;
+    monitor.right = session->capture.width() - 1;
+    monitor.bottom = session->capture.height() - 1;
+    monitor.flags = MONITOR_PRIMARY;
+    reset.monitorDefArray = &monitor;
+    status = context->ResetGraphics(context, &reset);
+    if (status != CHANNEL_RC_OK) {
+        std::cerr << "[rdpgfx] ResetGraphics failed: " << status << "\n";
+        return status;
+    }
+
+    RDPGFX_CREATE_SURFACE_PDU create_surf{};
+    create_surf.surfaceId = session->surface_id;
+    create_surf.width = static_cast<UINT16>(session->capture.width());
+    create_surf.height = static_cast<UINT16>(session->capture.height());
+    create_surf.pixelFormat = GFX_PIXEL_FORMAT_XRGB_8888;
+    status = context->CreateSurface(context, &create_surf);
+    if (status != CHANNEL_RC_OK) {
+        std::cerr << "[rdpgfx] CreateSurface failed: " << status << "\n";
+        return status;
+    }
+
+    RDPGFX_MAP_SURFACE_TO_OUTPUT_PDU map_out{};
+    map_out.surfaceId = session->surface_id;
+    map_out.outputOriginX = 0;
+    map_out.outputOriginY = 0;
+    status = context->MapSurfaceToOutput(context, &map_out);
+    if (status != CHANNEL_RC_OK) {
+        std::cerr << "[rdpgfx] MapSurfaceToOutput failed: " << status << "\n";
+        return status;
+    }
+
+    session->gfx_ready = true;
+    std::cout << "[rdpgfx] Surface ready (" << session->capture.width() << "x"
+              << session->capture.height() << "), cap=0x" << std::hex << selected.version
+              << std::dec << ", AVC420=" << (session->avc420_supported ? "yes" : "no") << "\n";
+    return CHANNEL_RC_OK;
+}
+
+UINT on_rdpgfx_frame_ack(
+    RdpgfxServerContext* context,
+    const RDPGFX_FRAME_ACKNOWLEDGE_PDU* ack) {
+
+    auto* session = static_cast<PeerSession*>(context->custom);
+    auto now = std::chrono::steady_clock::now();
+
+    std::lock_guard<std::mutex> lock(session->ack_mutex);
+    auto it = session->inflight_frames.find(ack->frameId);
+    double rtt_ms = 10.0;
+    if (it != session->inflight_frames.end()) {
+        rtt_ms = std::chrono::duration<double, std::milli>(now - it->second).count();
+        session->inflight_frames.erase(it);
+    }
+    session->classifier.on_frame_ack(
+        static_cast<uint32_t>(session->inflight_frames.size()), rtt_ms);
+    return CHANNEL_RC_OK;
+}
+
+void send_crisp_frame(PeerSession* session, const CapturedFrame& frame, uint32_t frame_id) {
+    std::lock_guard<std::mutex> lock(session->gfx_mutex);
+    RDPGFX_START_FRAME_PDU start{};
+    start.frameId = frame_id;
+    start.timestamp = frame_id * 16;
+    session->rdpgfx->StartFrame(session->rdpgfx, &start);
+
+    // Tile uncompressed BGRA updates into <= 64x64 chunks so no single
+    // SurfaceCommand exceeds mstsc.exe's PDU/segment limits.
+    constexpr int32_t kTileSize = 64;
+    std::vector<uint8_t> tile;
+
+    for (const auto& r : frame.dirty_rects) {
+        for (int32_t ty = r.y; ty < r.y + r.height; ty += kTileSize) {
+            int32_t th = std::min(kTileSize, r.y + r.height - ty);
+            for (int32_t tx = r.x; tx < r.x + r.width; tx += kTileSize) {
+                int32_t tw = std::min(kTileSize, r.x + r.width - tx);
+
+                tile.resize(static_cast<size_t>(tw) * th * 4);
+                for (int32_t row = 0; row < th; ++row) {
+                    const uint8_t* src = frame.bgra_data +
+                                         static_cast<size_t>(ty + row) * frame.stride +
+                                         static_cast<size_t>(tx) * 4;
+                    std::memcpy(tile.data() + static_cast<size_t>(row) * tw * 4,
+                                src,
+                                static_cast<size_t>(tw) * 4);
+                }
+
+                RDPGFX_SURFACE_COMMAND cmd{};
+                cmd.surfaceId = session->surface_id;
+                cmd.codecId = RDPGFX_CODECID_UNCOMPRESSED;
+                cmd.format = PIXEL_FORMAT_BGRX32;
+                cmd.left = static_cast<UINT32>(tx);
+                cmd.top = static_cast<UINT32>(ty);
+                cmd.right = static_cast<UINT32>(tx + tw);
+                cmd.bottom = static_cast<UINT32>(ty + th);
+                cmd.width = static_cast<UINT32>(tw);
+                cmd.height = static_cast<UINT32>(th);
+                cmd.length = static_cast<UINT32>(tile.size());
+                cmd.data = tile.data();
+
+                session->rdpgfx->SurfaceCommand(session->rdpgfx, &cmd);
+            }
+        }
+    }
+
+    RDPGFX_END_FRAME_PDU end{};
+    end.frameId = frame_id;
+    session->rdpgfx->EndFrame(session->rdpgfx, &end);
+}
+
+void send_avc420_frame(
+    PeerSession* session,
+    const EncodedH264Frame& encoded,
+    int32_t width,
+    int32_t height,
+    uint32_t frame_id) {
+
+    std::lock_guard<std::mutex> lock(session->gfx_mutex);
+
+    RDPGFX_START_FRAME_PDU start{};
+    start.frameId = frame_id;
+    start.timestamp = frame_id * 16;
+
+    RDPGFX_END_FRAME_PDU end{};
+    end.frameId = frame_id;
+
+    RDPGFX_AVC420_BITMAP_STREAM avc420{};
+    RECTANGLE_16 region{};
+    region.left = 0;
+    region.top = 0;
+    region.right = static_cast<UINT16>(width & ~1);
+    region.bottom = static_cast<UINT16>(height & ~1);
+
+    RDPGFX_H264_QUANT_QUALITY quant{};
+    quant.qp = static_cast<BYTE>(encoded.qp);
+    quant.p = 0;
+    quant.qualityVal = 80;
+
+    avc420.meta.numRegionRects = 1;
+    avc420.meta.regionRects = &region;
+    avc420.meta.quantQualityVals = &quant;
+    avc420.length = static_cast<UINT32>(encoded.annexb_data.size());
+    avc420.data = const_cast<BYTE*>(encoded.annexb_data.data());
+
+    RDPGFX_SURFACE_COMMAND cmd{};
+    cmd.surfaceId = session->surface_id;
+    cmd.codecId = RDPGFX_CODECID_AVC420;
+    cmd.format = PIXEL_FORMAT_BGRX32;
+    cmd.left = 0;
+    cmd.top = 0;
+    cmd.right = static_cast<UINT32>(width & ~1);
+    cmd.bottom = static_cast<UINT32>(height & ~1);
+    cmd.width = static_cast<UINT32>(width & ~1);
+    cmd.height = static_cast<UINT32>(height & ~1);
+    cmd.extra = &avc420;
+
+    UINT status = session->rdpgfx->SurfaceFrameCommand(session->rdpgfx, &cmd, &start, &end);
+    if (status != CHANNEL_RC_OK) {
+        std::cerr << "[rdpgfx] SurfaceFrameCommand(AVC420) failed: " << status << "\n";
+    } else if (frame_id <= 3) {
+        std::cout << "[rdpgfx] Sent AVC420 frame #" << frame_id
+                  << " (" << encoded.annexb_data.size() << " bytes)\n";
+    }
+}
+
+const char* mode_name(StreamMode m) {
+    switch (m) {
+        case StreamMode::STATIC_CRISP: return "STATIC_CRISP (4:4:4 lossless)";
+        case StreamMode::STREAMING_FLUID: return "STREAMING_FLUID (H.264 AVC420)";
+        case StreamMode::RECONSTRUCTING: return "RECONSTRUCTING (4:4:4 settle)";
+    }
+    return "UNKNOWN";
+}
+
+void render_loop(PeerSession* session) {
+    CapturedFrame frame{};
+    EncodedH264Frame encoded{};
+
+    while (session->active && !session->gfx_ready) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+    }
+    if (!session->active) return;
+
+    while (session->active) {
+        auto now = std::chrono::steady_clock::now();
+        bool reconstruct_idle = session->classifier.should_reconstruct_idle(now);
+
+        if (!session->capture.capture(frame, reconstruct_idle)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(8));
+            continue;
+        }
+
+        StreamDecision decision = session->classifier.on_frame(
+            frame.width, frame.height, frame.dirty_rects, now);
+
+        if (reconstruct_idle) {
+            decision.mode = StreamMode::RECONSTRUCTING;
+            decision.trigger_reconstruction = true;
+            std::cout << "[pipeline] Mode -> " << mode_name(decision.mode) << "\n";
+        } else if (decision.mode_changed) {
+            std::cout << "[pipeline] Mode -> " << mode_name(decision.mode)
+                      << " (dirty=" << static_cast<int>(decision.dirty_ratio * 100) << "%)\n";
+        }
+
+        uint32_t frame_id = session->next_frame_id++;
+        {
+            std::lock_guard<std::mutex> lock(session->ack_mutex);
+            session->inflight_frames[frame_id] = now;
+        }
+
+        const bool use_avc420 =
+            session->avc420_supported &&
+            !decision.trigger_reconstruction &&
+            (decision.mode == StreamMode::STREAMING_FLUID || frame.full_frame);
+
+        if (use_avc420) {
+            if (session->h264.encode_bgra(
+                    frame.bgra_data, frame.stride, decision.target_qp,
+                    decision.force_keyframe || frame.full_frame,
+                    encoded)) {
+                send_avc420_frame(session, encoded, frame.width, frame.height, frame_id);
+            }
+        } else {
+            // STATIC_CRISP (small dirty rects) or RECONSTRUCTING pass:
+            // pixel-perfect 4:4:4 RGB tiles with zero chroma subsampling blur.
+            send_crisp_frame(session, frame, frame_id);
+        }
+
+        int sleep_ms = std::max(1, 1000 / std::max(1, decision.target_fps));
+        std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
+    }
+}
+
+BOOL on_peer_post_connect(freerdp_peer* client) {
+    auto* session = get_session(client->context);
+
+    if (!session->capture.init(session->config.display)) {
+        return FALSE;
+    }
+    if (!session->h264.init(
+            session->capture.width(),
+            session->capture.height(),
+            session->config.max_fps)) {
+        return FALSE;
+    }
+
+    rdpSettings* settings = client->context->settings;
+    freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, static_cast<UINT32>(session->capture.width()));
+    freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, static_cast<UINT32>(session->capture.height()));
+    freerdp_settings_set_uint32(settings, FreeRDP_ColorDepth, 32);
+    return TRUE;
+}
+
+BOOL on_peer_activate(freerdp_peer* client) {
+    auto* session = get_session(client->context);
+    session->activated = true;
+    if (!session->active) {
+        session->active = true;
+        session->clipboard.start(session->vcm, client->context, session->config.display);
+        session->audio.start(session->vcm, client->context);
+        session->render_thread = std::thread(render_loop, session);
+    }
+    return TRUE;
+}
+
+BOOL on_mouse_event(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y) {
+    auto* session = get_session(input->context);
+    Display* dpy = session->capture.display();
+    if (!dpy) return TRUE;
+
+    if (flags & PTR_FLAGS_MOVE) {
+        XTestFakeMotionEvent(dpy, -1, x, y, CurrentTime);
+    }
+    if (flags & PTR_FLAGS_BUTTON1) {
+        XTestFakeButtonEvent(dpy, 1, (flags & PTR_FLAGS_DOWN) ? True : False, CurrentTime);
+    }
+    if (flags & PTR_FLAGS_BUTTON2) {
+        XTestFakeButtonEvent(dpy, 3, (flags & PTR_FLAGS_DOWN) ? True : False, CurrentTime);
+    }
+    if (flags & PTR_FLAGS_BUTTON3) {
+        XTestFakeButtonEvent(dpy, 2, (flags & PTR_FLAGS_DOWN) ? True : False, CurrentTime);
+    }
+    if (flags & PTR_FLAGS_WHEEL) {
+        int btn = (flags & PTR_FLAGS_WHEEL_NEGATIVE) ? 5 : 4;
+        XTestFakeButtonEvent(dpy, btn, True, CurrentTime);
+        XTestFakeButtonEvent(dpy, btn, False, CurrentTime);
+    }
+    XFlush(dpy);
+    return TRUE;
+}
+
+BOOL on_keyboard_event(rdpInput* input, UINT16 flags, UINT8 code) {
+    auto* session = get_session(input->context);
+    Display* dpy = session->capture.display();
+    if (!dpy) return TRUE;
+
+    bool is_down = !(flags & KBD_FLAGS_RELEASE);
+    bool is_ext = (flags & KBD_FLAGS_EXTENDED) != 0;
+
+    // Map RDP AT scancodes to Linux evdev/X11 keycodes.
+    unsigned int x11_keycode = static_cast<unsigned int>(code) + 8;
+    if (is_ext) {
+        switch (code) {
+            case 0x1C: x11_keycode = 104; break; // KP_Enter
+            case 0x1D: x11_keycode = 105; break; // Control_R
+            case 0x35: x11_keycode = 106; break; // KP_Divide
+            case 0x38: x11_keycode = 108; break; // Alt_R
+            case 0x47: x11_keycode = 110; break; // Home
+            case 0x48: x11_keycode = 111; break; // Up
+            case 0x49: x11_keycode = 112; break; // Page_Up
+            case 0x4B: x11_keycode = 113; break; // Left
+            case 0x4D: x11_keycode = 114; break; // Right
+            case 0x4F: x11_keycode = 115; break; // End
+            case 0x50: x11_keycode = 116; break; // Down
+            case 0x51: x11_keycode = 117; break; // Page_Down
+            case 0x52: x11_keycode = 118; break; // Insert
+            case 0x53: x11_keycode = 119; break; // Delete
+            case 0x5B: x11_keycode = 133; break; // Super_L
+            case 0x5C: x11_keycode = 134; break; // Super_R
+            default: break;
+        }
+    }
+
+    XTestFakeKeyEvent(dpy, x11_keycode, is_down ? True : False, CurrentTime);
+    XFlush(dpy);
+    return TRUE;
+}
+
+void handle_peer_thread(freerdp_peer* client, ServerConfig config) {
+    auto session = std::make_unique<PeerSession>();
+    session->peer = client;
+    session->config = config;
+
+    client->ContextSize = sizeof(LinuxRdpContext);
+    if (!freerdp_peer_context_new(client)) {
+        freerdp_peer_free(client);
+        return;
+    }
+    reinterpret_cast<LinuxRdpContext*>(client->context)->session = session.get();
+
+    rdpSettings* settings = client->context->settings;
+    rdpCertificate* cert = freerdp_certificate_new_from_file(config.cert_file.c_str());
+    rdpPrivateKey* key = freerdp_key_new_from_file(config.key_file.c_str());
+    if (!cert || !key) {
+        std::cerr << "[rdp] Failed to load TLS cert/key: "
+                  << config.cert_file << " / " << config.key_file << "\n";
+        freerdp_certificate_free(cert);
+        freerdp_key_free(key);
+        freerdp_peer_context_free(client);
+        freerdp_peer_free(client);
+        return;
+    }
+    freerdp_settings_set_pointer_len(settings, FreeRDP_RdpServerCertificate, cert, 1);
+    freerdp_settings_set_pointer_len(settings, FreeRDP_RdpServerRsaKey, key, 1);
+    freerdp_settings_set_bool(settings, FreeRDP_RdpSecurity, FALSE);
+    freerdp_settings_set_bool(settings, FreeRDP_TlsSecurity, TRUE);
+    freerdp_settings_set_bool(settings, FreeRDP_NlaSecurity, FALSE);
+    freerdp_settings_set_bool(settings, FreeRDP_ExtSecurity, FALSE);
+    freerdp_settings_set_bool(settings, FreeRDP_RdstlsSecurity, FALSE);
+    freerdp_settings_set_bool(settings, FreeRDP_SupportDynamicChannels, TRUE);
+    freerdp_settings_set_bool(settings, FreeRDP_SupportDisplayControl, TRUE);
+    freerdp_settings_set_bool(settings, FreeRDP_SupportMonitorLayoutPdu, TRUE);
+    freerdp_settings_set_bool(settings, FreeRDP_SupportGraphicsPipeline, TRUE);
+    freerdp_settings_set_bool(settings, FreeRDP_GfxH264, TRUE);
+    freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444, FALSE);
+    freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444v2, FALSE);
+    freerdp_settings_set_bool(settings, FreeRDP_DesktopResize, TRUE);
+    freerdp_settings_set_bool(settings, FreeRDP_SurfaceCommandsEnabled, TRUE);
+    freerdp_settings_set_bool(settings, FreeRDP_FrameMarkerCommandEnabled, TRUE);
+
+    session->vcm = WTSOpenServerA(reinterpret_cast<LPSTR>(client->context));
+    client->PostConnect = on_peer_post_connect;
+    client->Activate = on_peer_activate;
+    client->context->input->MouseEvent = on_mouse_event;
+    client->context->input->KeyboardEvent = on_keyboard_event;
+
+    if (!client->Initialize(client)) {
+        std::cerr << "[rdp] Peer initialization failed\n";
+    } else {
+        std::cout << "[rdp] Client connected\n";
+        HANDLE handles[64]{};
+        while (true) {
+            DWORD count = client->GetEventHandles(client, handles, 63);
+            if (count == 0) break;
+            HANDLE vcm_handle = WTSVirtualChannelManagerGetEventHandle(session->vcm);
+            if (vcm_handle) {
+                handles[count++] = vcm_handle;
+            }
+            if (WaitForMultipleObjects(count, handles, FALSE, 100) == WAIT_FAILED) break;
+            if (!client->CheckFileDescriptor(client)) break;
+            {
+                std::lock_guard<std::mutex> lock(session->gfx_mutex);
+                if (!WTSVirtualChannelManagerCheckFileDescriptorEx(session->vcm, session->activated ? TRUE : FALSE)) break;
+            }
+
+            if (session->activated && !session->rdpgfx &&
+                WTSVirtualChannelManagerGetDrdynvcState(session->vcm) == DRDYNVC_STATE_READY) {
+                session->rdpgfx = rdpgfx_server_context_new(session->vcm);
+                if (session->rdpgfx) {
+                    session->rdpgfx->rdpcontext = client->context;
+                    session->rdpgfx->custom = session.get();
+                    session->rdpgfx->CapsAdvertise = on_rdpgfx_caps_advertise;
+                    session->rdpgfx->FrameAcknowledge = on_rdpgfx_frame_ack;
+                    if (session->rdpgfx->Open(session->rdpgfx)) {
+                        std::cout << "[rdp] MS-RDPEGFX channel opened, waiting for client CapsAdvertise...\n";
+                    } else {
+                        std::cerr << "[rdp] Failed to open MS-RDPEGFX channel\n";
+                    }
+                }
+                session->disp = disp_server_context_new(session->vcm);
+                if (session->disp) {
+                    session->disp->rdpcontext = client->context;
+                    session->disp->custom = session.get();
+                    session->disp->MaxNumMonitors = 16;
+                    session->disp->MaxMonitorAreaFactorA = 8;
+                    session->disp->MaxMonitorAreaFactorB = 8;
+                    session->disp->DispMonitorLayout = on_disp_monitor_layout;
+                    if (session->disp->Open(session->disp) == CHANNEL_RC_OK) {
+                        std::cout << "[rdp] DISP dynamic/multi-monitor resize channel opened\n";
+                    }
+                }
+            }
+        }
+    }
+
+    session->active = false;
+    session->clipboard.stop();
+    session->audio.stop();
+    if (session->render_thread.joinable()) {
+        session->render_thread.join();
+    }
+    if (session->disp) {
+        session->disp->Close(session->disp);
+        disp_server_context_free(session->disp);
+    }
+    if (session->rdpgfx) {
+        session->rdpgfx->Close(session->rdpgfx);
+        rdpgfx_server_context_free(session->rdpgfx);
+    }
+    if (session->vcm) {
+        WTSCloseServer(session->vcm);
+    }
+
+    client->Close(client);
+    freerdp_peer_context_free(client);
+    freerdp_peer_free(client);
+    std::cout << "[rdp] Client disconnected\n";
+}
+
+BOOL on_peer_accepted(freerdp_listener* listener, freerdp_peer* client) {
+    auto* config = static_cast<ServerConfig*>(listener->info);
+    std::thread(handle_peer_thread, client, *config).detach();
+    return TRUE;
+}
+
+} // namespace
+
+RdpServer::RdpServer(ServerConfig config) : config_(std::move(config)) {}
+
+RdpServer::~RdpServer() {
+    stop();
+}
+
+bool RdpServer::run() {
+    WTSRegisterWtsApiFunctionTable(FreeRDP_InitWtsApi());
+
+    freerdp_listener* listener = freerdp_listener_new();
+    if (!listener) {
+        std::cerr << "[rdp] Failed to create FreeRDP listener\n";
+        return false;
+    }
+
+    listener->info = &config_;
+    listener->PeerAccepted = on_peer_accepted;
+
+    if (!listener->Open(listener, config_.bind_address.c_str(), config_.port)) {
+        std::cerr << "[rdp] Failed to bind " << config_.bind_address
+                  << ":" << config_.port << "\n";
+        freerdp_listener_free(listener);
+        return false;
+    }
+
+    std::cout << "[rdp] LinuxRDP listening on " << config_.bind_address
+              << ":" << config_.port << " (MS-RDPEGFX + adaptive AVC420/reconstruction)\n";
+
+    running_ = true;
+    HANDLE handles[32]{};
+    while (running_) {
+        DWORD count = listener->GetEventHandles(listener, handles, 32);
+        if (count == 0) break;
+        WaitForMultipleObjects(count, handles, FALSE, 100);
+        if (!listener->CheckFileDescriptor(listener)) {
+            break;
+        }
+    }
+
+    listener->Close(listener);
+    freerdp_listener_free(listener);
+    return true;
+}
+
+void RdpServer::stop() {
+    running_ = false;
+}
+
+} // namespace linuxrdp

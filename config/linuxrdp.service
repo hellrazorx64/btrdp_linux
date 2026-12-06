@@ -1,0 +1,15 @@
+[Unit]
+Description=LinuxRDP Modern MS-RDPEGFX Remote Desktop Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+Environment=HOME=__HOME__
+ExecStart=/usr/local/bin/linuxrdp --config /etc/linuxrdp/linuxrdp.conf
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

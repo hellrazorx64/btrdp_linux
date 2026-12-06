@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TARGET_USER="${SUDO_USER:-$USER}"
+TARGET_HOME="$(eval echo "~$TARGET_USER")"
+
+echo "[1/4] Ensuring xvfb, xsel, and pulseaudio-utils are installed..."
+sudo apt-get install -y xvfb xsel pulseaudio-utils x11-xserver-utils
+
+echo "[2/4] Installing binary to /usr/local/bin/linuxrdp..."
+sudo install -m 755 "$ROOT_DIR/build/linuxrdp" /usr/local/bin/linuxrdp
+
+echo "[3/4] Installing config and TLS certs to /etc/linuxrdp/..."
+sudo mkdir -p /etc/linuxrdp/certs
+if [[ ! -f /etc/linuxrdp/linuxrdp.conf ]]; then
+    sudo install -m 644 "$ROOT_DIR/config/linuxrdp.conf" /etc/linuxrdp/linuxrdp.conf
+fi
+if [[ ! -f /etc/linuxrdp/certs/server.crt ]]; then
+    if [[ -f "$ROOT_DIR/certs/server.crt" && -f "$ROOT_DIR/certs/server.key" ]]; then
+        sudo install -m 644 "$ROOT_DIR/certs/server.crt" /etc/linuxrdp/certs/server.crt
+        sudo install -m 600 "$ROOT_DIR/certs/server.key" /etc/linuxrdp/certs/server.key
+    else
+        sudo openssl req -x509 -newkey rsa:2048 -nodes \
+            -keyout /etc/linuxrdp/certs/server.key \
+            -out /etc/linuxrdp/certs/server.crt \
+            -days 365 -subj "/CN=linuxrdp"
+    fi
+    sudo chown -R "$TARGET_USER:$TARGET_USER" /etc/linuxrdp/certs
+fi
+
+echo "[4/4] Installing & enabling systemd service (linuxrdp.service) for user $TARGET_USER..."
+if systemctl is-active --quiet xrdp 2>/dev/null; then
+    echo "Note: xrdp is currently active on port 3389. Stopping/disabling xrdp so linuxrdp can bind 3389..."
+    sudo systemctl disable --now xrdp xrdp-sesman || true
+fi
+sed -e "s|__USER__|$TARGET_USER|g" -e "s|__HOME__|$TARGET_HOME|g" \
+    "$ROOT_DIR/config/linuxrdp.service" | sudo tee /etc/systemd/system/linuxrdp.service >/dev/null
+sudo systemctl daemon-reload
+sudo systemctl enable --now linuxrdp.service
+
+echo "Done! Check status with: systemctl status linuxrdp"
+echo "Edit /etc/linuxrdp/linuxrdp.conf to switch session=auto / xfce4-session / startplasma-x11"
