@@ -5,6 +5,11 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET_USER="${SUDO_USER:-$USER}"
 TARGET_HOME="$(eval echo "~$TARGET_USER")"
 
+if [[ ! -x "$ROOT_DIR/build/linuxrdp" ]]; then
+    echo "Binary not built yet — running full installer ($ROOT_DIR/install.sh)..."
+    exec "$ROOT_DIR/install.sh"
+fi
+
 echo "[1/4] Ensuring xvfb, xsel, and pulseaudio-utils are installed..."
 sudo apt-get install -y xvfb xsel pulseaudio-utils x11-xserver-utils
 
