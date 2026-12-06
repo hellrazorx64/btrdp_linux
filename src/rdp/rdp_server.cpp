@@ -679,24 +679,27 @@ void handle_peer_thread(freerdp_peer* client, ServerConfig config, SessionLaunch
     }
 
     session->active = false;
-    session->clipboard.stop();
-    session->audio.stop();
     if (session->render_thread.joinable()) {
         session->render_thread.join();
     }
+    session->clipboard.stop();
+    session->audio.stop();
     if (session->disp) {
         session->disp->Close(session->disp);
         disp_server_context_free(session->disp);
+        session->disp = nullptr;
     }
     if (session->rdpgfx) {
         session->rdpgfx->Close(session->rdpgfx);
         rdpgfx_server_context_free(session->rdpgfx);
-    }
-    if (session->vcm) {
-        WTSCloseServer(session->vcm);
+        session->rdpgfx = nullptr;
     }
 
     client->Close(client);
+    if (session->vcm) {
+        WTSCloseServer(session->vcm);
+        session->vcm = nullptr;
+    }
     freerdp_peer_context_free(client);
     freerdp_peer_free(client);
     std::cout << "[rdp] Client disconnected\n";

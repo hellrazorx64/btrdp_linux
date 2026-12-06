@@ -48,6 +48,9 @@ void AudioChannel::stop() {
     }
     if (ctx_) {
         ctx_->Stop(ctx_);
+        ctx_->server_formats = nullptr;
+        ctx_->num_server_formats = 0;
+        ctx_->src_format = nullptr;
         rdpsnd_server_context_free(ctx_);
         ctx_ = nullptr;
     }
