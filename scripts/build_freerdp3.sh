@@ -10,7 +10,7 @@ echo "[1/3] Installing FreeRDP 3 build dependencies..."
 sudo apt-get update
 sudo apt-get install -y \
     git cmake ninja-build pkg-config build-essential \
-    libssl-dev zlib1g-dev libcjson-dev \
+    libssl-dev zlib1g-dev libcjson-dev libicu-dev \
     libavcodec-dev libavutil-dev libswscale-dev libswresample-dev \
     libxkbcommon-dev libx11-dev libxext-dev libxdamage-dev libxfixes-dev libxtst-dev \
     libx264-dev
