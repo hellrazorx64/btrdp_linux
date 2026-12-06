@@ -90,6 +90,7 @@ bool ClipboardChannel::start(HANDLE vcm, rdpContext* rdp_ctx, const std::string&
     // MS-RDPECLIP requires the server to send ServerCapabilities + MonitorReady
     // before Windows mstsc.exe will send ClientCapabilities or ClientFormatList.
     CLIPRDR_CAPABILITIES caps{};
+    caps.common.msgType = CB_CLIP_CAPS;
     CLIPRDR_GENERAL_CAPABILITY_SET gen{};
     gen.capabilitySetType = CB_CAPSTYPE_GENERAL;
     gen.capabilitySetLength = 12;
@@ -98,7 +99,10 @@ bool ClipboardChannel::start(HANDLE vcm, rdpContext* rdp_ctx, const std::string&
     caps.cCapabilitiesSets = 1;
     caps.capabilitySets = reinterpret_cast<CLIPRDR_CAPABILITY_SET*>(&gen);
     ctx_->ServerCapabilities(ctx_, &caps);
-    ctx_->MonitorReady(ctx_, nullptr);
+
+    CLIPRDR_MONITOR_READY ready{};
+    ready.common.msgType = CB_MONITOR_READY;
+    ctx_->MonitorReady(ctx_, &ready);
 
     running_ = true;
     watch_thread_ = std::thread(&ClipboardChannel::watch_x11_clipboard, this);
@@ -124,6 +128,7 @@ UINT ClipboardChannel::on_client_caps(CliprdrServerContext*, const CLIPRDR_CAPAB
 
 UINT ClipboardChannel::on_client_format_list(CliprdrServerContext* ctx, const CLIPRDR_FORMAT_LIST* list) {
     CLIPRDR_FORMAT_LIST_RESPONSE resp{};
+    resp.common.msgType = CB_FORMAT_LIST_RESPONSE;
     resp.common.msgFlags = CB_RESPONSE_OK;
     ctx->ServerFormatListResponse(ctx, &resp);
 
@@ -131,6 +136,7 @@ UINT ClipboardChannel::on_client_format_list(CliprdrServerContext* ctx, const CL
     for (UINT32 i = 0; i < list->numFormats; ++i) {
         if (list->formats[i].formatId == CF_UNICODETEXT) {
             CLIPRDR_FORMAT_DATA_REQUEST req{};
+            req.common.msgType = CB_FORMAT_DATA_REQUEST;
             req.requestedFormatId = CF_UNICODETEXT;
             return ctx->ServerFormatDataRequest(ctx, &req);
         }
@@ -143,6 +149,7 @@ UINT ClipboardChannel::on_client_format_data_request(
 
     auto* self = static_cast<ClipboardChannel*>(ctx->custom);
     CLIPRDR_FORMAT_DATA_RESPONSE resp{};
+    resp.common.msgType = CB_FORMAT_DATA_RESPONSE;
     if (req && req->requestedFormatId == CF_UNICODETEXT) {
         std::string text;
         {
@@ -219,6 +226,7 @@ void ClipboardChannel::watch_x11_clipboard() {
             CLIPRDR_FORMAT fmt{};
             fmt.formatId = CF_UNICODETEXT;
             CLIPRDR_FORMAT_LIST list{};
+            list.common.msgType = CB_FORMAT_LIST;
             list.numFormats = 1;
             list.formats = &fmt;
             ctx_->ServerFormatList(ctx_, &list);
