@@ -164,6 +164,12 @@ UINT ClipboardChannel::on_client_format_list(CliprdrServerContext* ctx, const CL
 
     if (!list) return CHANNEL_RC_OK;
 
+    // Reset any in-flight file download whenever Windows copies something new.
+    self->downloading_files_ = false;
+    if (self->current_out_file_.is_open()) {
+        self->current_out_file_.close();
+    }
+
     UINT32 file_fmt_id = 0;
     bool has_text = false;
     for (UINT32 i = 0; i < list->numFormats; ++i) {
@@ -396,6 +402,10 @@ UINT ClipboardChannel::on_client_file_contents_response(
     auto* self = static_cast<ClipboardChannel*>(ctx->custom);
     if (!resp || !(resp->common.msgFlags & CB_RESPONSE_OK) ||
         self->current_file_idx_ >= self->remote_files_.size()) {
+        self->downloading_files_ = false;
+        if (self->current_out_file_.is_open()) {
+            self->current_out_file_.close();
+        }
         return CHANNEL_RC_OK;
     }
 
