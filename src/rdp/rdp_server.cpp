@@ -25,6 +25,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <filesystem>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -598,7 +599,15 @@ void handle_peer_thread(freerdp_peer* client, ServerConfig config, SessionLaunch
     freerdp_settings_set_pointer_len(settings, FreeRDP_RdpServerRsaKey, key, 1);
     freerdp_settings_set_bool(settings, FreeRDP_RdpSecurity, FALSE);
     freerdp_settings_set_bool(settings, FreeRDP_TlsSecurity, TRUE);
-    freerdp_settings_set_bool(settings, FreeRDP_NlaSecurity, FALSE);
+    bool enable_nla = !config.nla_sam_file.empty() &&
+                      std::filesystem::exists(config.nla_sam_file);
+    if (enable_nla) {
+        freerdp_settings_set_string(settings, FreeRDP_NtlmSamFile, config.nla_sam_file.c_str());
+        freerdp_settings_set_bool(settings, FreeRDP_NlaSecurity, TRUE);
+        std::cout << "[auth] NLA (CredSSP) enabled using SAM file: " << config.nla_sam_file << "\n";
+    } else {
+        freerdp_settings_set_bool(settings, FreeRDP_NlaSecurity, FALSE);
+    }
     freerdp_settings_set_bool(settings, FreeRDP_ExtSecurity, FALSE);
     freerdp_settings_set_bool(settings, FreeRDP_RdstlsSecurity, FALSE);
     freerdp_settings_set_bool(settings, FreeRDP_SupportDynamicChannels, TRUE);

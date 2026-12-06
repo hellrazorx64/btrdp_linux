@@ -20,6 +20,9 @@ cmake --build "$ROOT_DIR/build" -j"$(nproc)"
 echo "[Step 3/3] Installing libraries, binary, config, and systemd service..."
 sudo mkdir -p /usr/local/lib/linuxrdp
 sudo cp -a "$ROOT_DIR/third_party/freerdp3-install/lib"/lib*.so* /usr/local/lib/linuxrdp/
+if [[ -x "$ROOT_DIR/third_party/freerdp3-install/bin/winpr-hash" ]]; then
+    sudo install -m 755 "$ROOT_DIR/third_party/freerdp3-install/bin/winpr-hash" /usr/local/bin/winpr-hash
+fi
 sudo ldconfig
 "$ROOT_DIR/scripts/install_service.sh"
 

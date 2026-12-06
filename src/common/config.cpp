@@ -44,6 +44,7 @@ bool load_config_file(const std::string& path, AppConfig& cfg) {
         else if (key == "height") cfg.initial_height = std::atoi(val.c_str());
         else if (key == "cert") cfg.cert_file = val;
         else if (key == "key") cfg.key_file = val;
+        else if (key == "nla_sam_file") cfg.nla_sam_file = val;
         else if (key == "max_fps") cfg.max_fps = std::atoi(val.c_str());
         else if (key == "streaming_threshold") cfg.streaming_threshold = std::atof(val.c_str());
         else if (key == "reconstruct_ms") cfg.reconstruct_ms = std::atoi(val.c_str());
