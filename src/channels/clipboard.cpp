@@ -266,6 +266,7 @@ void ClipboardChannel::request_next_remote_file() {
             current_file_idx_++;
             continue;
         }
+        downloading_files_ = true;
         awaiting_file_size_ = true;
         CLIPRDR_FILE_CONTENTS_REQUEST req{};
         req.common.msgType = CB_FILECONTENTS_REQUEST;
@@ -277,6 +278,7 @@ void ClipboardChannel::request_next_remote_file() {
         return;
     }
 
+    downloading_files_ = false;
     // All files downloaded — publish them to the X11 clipboard!
     std::vector<std::string> paths;
     paths.reserve(remote_files_.size());
@@ -430,7 +432,7 @@ UINT ClipboardChannel::on_client_file_contents_response(
         }
     }
 
-    constexpr uint64_t kChunkSize = 65536;
+    constexpr uint64_t kChunkSize = 16384;
     uint32_t to_read = static_cast<uint32_t>(std::min<uint64_t>(kChunkSize, rf.size - rf.offset));
     CLIPRDR_FILE_CONTENTS_REQUEST req{};
     req.common.msgType = CB_FILECONTENTS_REQUEST;
@@ -516,6 +518,7 @@ void ClipboardChannel::watch_x11_clipboard() {
     while (running_) {
         std::this_thread::sleep_for(std::chrono::milliseconds(450));
         if (!running_ || !ctx_) break;
+        if (downloading_files_) continue;
 
         // Check for copied files first (text/uri-list).
         auto uris = read_x11_file_uris();

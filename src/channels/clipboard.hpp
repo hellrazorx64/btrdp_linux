@@ -48,6 +48,7 @@ private:
     CliprdrServerContext* ctx_ = nullptr;
     std::string display_;
     std::atomic<bool> running_{false};
+    std::atomic<bool> downloading_files_{false};
     std::thread watch_thread_;
     std::mutex mutex_;
 
