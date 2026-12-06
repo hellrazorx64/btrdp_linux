@@ -499,14 +499,13 @@ void ClipboardChannel::write_x11_clipboard(const std::string& utf8) const {
 
 void ClipboardChannel::write_x11_file_uris(const std::vector<std::string>& paths) const {
     std::ostringstream oss;
-    oss << "copy\n";
     for (const auto& p : paths) {
-        oss << "file://" << p << "\n";
+        oss << "file://" << p << "\r\n";
     }
     std::string payload = oss.str();
     std::string cmd = display_.empty()
-                          ? "xclip -selection clipboard -t x-special/gnome-copied-files -i 2>/dev/null"
-                          : "DISPLAY=" + display_ + " xclip -selection clipboard -t x-special/gnome-copied-files -i 2>/dev/null";
+                          ? "xclip -selection clipboard -t text/uri-list -i >/dev/null 2>&1"
+                          : "DISPLAY=" + display_ + " xclip -selection clipboard -t text/uri-list -i >/dev/null 2>&1";
     FILE* pipe = popen(cmd.c_str(), "w");
     if (!pipe) return;
     std::fwrite(payload.data(), 1, payload.size(), pipe);
