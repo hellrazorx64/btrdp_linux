@@ -338,6 +338,7 @@ UINT ClipboardChannel::on_client_format_data_response(
         self->last_text_ = utf8;
     }
     self->write_x11_clipboard(utf8);
+    std::cout << "[cliprdr] Synced text from Windows (" << utf8.size() << " bytes)\n";
     return CHANNEL_RC_OK;
 }
 
@@ -501,8 +502,8 @@ std::vector<std::string> ClipboardChannel::read_x11_file_uris() const {
 
 void ClipboardChannel::write_x11_clipboard(const std::string& utf8) const {
     std::string cmd = display_.empty()
-                          ? "xsel --clipboard --input 2>/dev/null"
-                          : "DISPLAY=" + display_ + " xsel --clipboard --input 2>/dev/null";
+                          ? "xsel --clipboard --input >/dev/null 2>&1"
+                          : "DISPLAY=" + display_ + " xsel --clipboard --input >/dev/null 2>&1";
     FILE* pipe = popen(cmd.c_str(), "w");
     if (!pipe) return;
     std::fwrite(utf8.data(), 1, utf8.size(), pipe);
