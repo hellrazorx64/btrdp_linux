@@ -22,8 +22,9 @@ struct AppConfig {
     std::string key_file = "certs/server.key";
 
     int32_t max_fps = 60;
-    double streaming_threshold = 0.20;
-    int32_t reconstruct_ms = 220;
+    double streaming_threshold = 0.25;
+    int32_t reconstruct_ms = 350;
+    bool require_auth = true;
 };
 
 // Loads key=value pairs from an INI/conf file (missing file is non-fatal).

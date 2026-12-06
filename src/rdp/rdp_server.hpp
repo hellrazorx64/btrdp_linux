@@ -1,6 +1,7 @@
 #pragma once
 
 #include "common/config.hpp"
+#include "session/session_launcher.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -12,7 +13,7 @@ using ServerConfig = AppConfig;
 
 class RdpServer {
 public:
-    explicit RdpServer(ServerConfig config);
+    RdpServer(ServerConfig config, SessionLauncher* launcher);
     ~RdpServer();
 
     bool run();
@@ -20,6 +21,7 @@ public:
 
 private:
     ServerConfig config_;
+    SessionLauncher* launcher_ = nullptr;
     std::atomic<bool> running_{false};
 };
 

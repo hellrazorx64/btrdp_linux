@@ -47,6 +47,7 @@ bool load_config_file(const std::string& path, AppConfig& cfg) {
         else if (key == "max_fps") cfg.max_fps = std::atoi(val.c_str());
         else if (key == "streaming_threshold") cfg.streaming_threshold = std::atof(val.c_str());
         else if (key == "reconstruct_ms") cfg.reconstruct_ms = std::atoi(val.c_str());
+        else if (key == "require_auth") cfg.require_auth = (val == "true" || val == "1" || val == "yes");
     }
 
     std::cout << "[config] Loaded " << path << "\n";

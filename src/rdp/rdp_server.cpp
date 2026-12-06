@@ -1,5 +1,6 @@
 #include "rdp/rdp_server.hpp"
 
+#include "auth/pam_auth.hpp"
 #include "capture/x11_capture.hpp"
 #include "channels/audio.hpp"
 #include "channels/clipboard.hpp"
@@ -37,6 +38,7 @@ namespace {
 struct PeerSession {
     freerdp_peer* peer = nullptr;
     ServerConfig config;
+    SessionLauncher* launcher = nullptr;
     HANDLE vcm = nullptr;
     RdpgfxServerContext* rdpgfx = nullptr;
     DispServerContext* disp = nullptr;
@@ -439,6 +441,37 @@ void render_loop(PeerSession* session) {
 
 BOOL on_peer_post_connect(freerdp_peer* client) {
     auto* session = get_session(client->context);
+    rdpSettings* settings = client->context->settings;
+
+    if (session->config.require_auth) {
+        const char* user = freerdp_settings_get_string(settings, FreeRDP_Username);
+        const char* pass = freerdp_settings_get_string(settings, FreeRDP_Password);
+        std::string username = user ? user : "";
+        std::string password = pass ? pass : "";
+        if (!authenticate_pam(username, password)) {
+            std::cerr << "[auth] Rejected login for user: '" << username << "'\n";
+            return FALSE;
+        }
+        std::cout << "[auth] Authenticated user: " << username << "\n";
+    }
+
+    // Match the exact fullscreen / multi-monitor resolution requested by Windows mstsc.exe.
+    int32_t req_w = static_cast<int32_t>(freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth));
+    int32_t req_h = static_cast<int32_t>(freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight));
+    if (req_w < 320) req_w = session->config.initial_width;
+    if (req_h < 200) req_h = session->config.initial_height;
+    req_w &= ~1;
+    req_h &= ~1;
+
+    if (session->launcher) {
+        std::string dpy = session->launcher->ensure_session(
+            session->config.display, session->config.session_cmd, req_w, req_h);
+        if (dpy.empty()) {
+            std::cerr << "[rdp] Failed to start or attach X11 session\n";
+            return FALSE;
+        }
+        session->config.display = dpy;
+    }
 
     if (!session->capture.init(session->config.display)) {
         return FALSE;
@@ -450,7 +483,6 @@ BOOL on_peer_post_connect(freerdp_peer* client) {
         return FALSE;
     }
 
-    rdpSettings* settings = client->context->settings;
     freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, static_cast<UINT32>(session->capture.width()));
     freerdp_settings_set_uint32(settings, FreeRDP_DesktopHeight, static_cast<UINT32>(session->capture.height()));
     freerdp_settings_set_uint32(settings, FreeRDP_ColorDepth, 32);
@@ -532,10 +564,16 @@ BOOL on_keyboard_event(rdpInput* input, UINT16 flags, UINT8 code) {
     return TRUE;
 }
 
-void handle_peer_thread(freerdp_peer* client, ServerConfig config) {
+struct ListenerContext {
+    ServerConfig* config;
+    SessionLauncher* launcher;
+};
+
+void handle_peer_thread(freerdp_peer* client, ServerConfig config, SessionLauncher* launcher) {
     auto session = std::make_unique<PeerSession>();
     session->peer = client;
     session->config = config;
+    session->launcher = launcher;
 
     client->ContextSize = sizeof(LinuxRdpContext);
     if (!freerdp_peer_context_new(client)) {
@@ -567,6 +605,8 @@ void handle_peer_thread(freerdp_peer* client, ServerConfig config) {
     freerdp_settings_set_bool(settings, FreeRDP_SupportDisplayControl, TRUE);
     freerdp_settings_set_bool(settings, FreeRDP_SupportMonitorLayoutPdu, TRUE);
     freerdp_settings_set_bool(settings, FreeRDP_SupportGraphicsPipeline, TRUE);
+    freerdp_settings_set_bool(settings, FreeRDP_RedirectClipboard, TRUE);
+    freerdp_settings_set_bool(settings, FreeRDP_AudioPlayback, TRUE);
     freerdp_settings_set_bool(settings, FreeRDP_GfxH264, TRUE);
     freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444, FALSE);
     freerdp_settings_set_bool(settings, FreeRDP_GfxAVC444v2, FALSE);
@@ -654,14 +694,15 @@ void handle_peer_thread(freerdp_peer* client, ServerConfig config) {
 }
 
 BOOL on_peer_accepted(freerdp_listener* listener, freerdp_peer* client) {
-    auto* config = static_cast<ServerConfig*>(listener->info);
-    std::thread(handle_peer_thread, client, *config).detach();
+    auto* lctx = static_cast<ListenerContext*>(listener->info);
+    std::thread(handle_peer_thread, client, *lctx->config, lctx->launcher).detach();
     return TRUE;
 }
 
 } // namespace
 
-RdpServer::RdpServer(ServerConfig config) : config_(std::move(config)) {}
+RdpServer::RdpServer(ServerConfig config, SessionLauncher* launcher)
+    : config_(std::move(config)), launcher_(launcher) {}
 
 RdpServer::~RdpServer() {
     stop();
@@ -676,7 +717,8 @@ bool RdpServer::run() {
         return false;
     }
 
-    listener->info = &config_;
+    ListenerContext lctx{&config_, launcher_};
+    listener->info = &lctx;
     listener->PeerAccepted = on_peer_accepted;
 
     if (!listener->Open(listener, config_.bind_address.c_str(), config_.port)) {

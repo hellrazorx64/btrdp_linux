@@ -77,15 +77,7 @@ int main(int argc, char** argv) {
     }
 
     linuxrdp::SessionLauncher launcher;
-    std::string active_display = launcher.ensure_session(
-        cfg.display, cfg.session_cmd, cfg.initial_width, cfg.initial_height);
-    if (active_display.empty()) {
-        std::cerr << "[main] Failed to acquire X11 display\n";
-        return 1;
-    }
-    cfg.display = active_display;
-
-    linuxrdp::RdpServer server(cfg);
+    linuxrdp::RdpServer server(cfg, &launcher);
     g_server = &server;
     std::signal(SIGINT, handle_signal);
     std::signal(SIGTERM, handle_signal);

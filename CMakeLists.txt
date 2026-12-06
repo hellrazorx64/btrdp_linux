@@ -22,6 +22,7 @@ pkg_check_modules(X11 REQUIRED IMPORTED_TARGET x11 xext xdamage xfixes xtst)
 
 add_executable(linuxrdp
     src/main.cpp
+    src/auth/pam_auth.cpp
     src/common/config.cpp
     src/session/session_launcher.cpp
     src/capture/x11_capture.cpp
@@ -36,6 +37,7 @@ target_include_directories(linuxrdp PRIVATE src)
 
 target_link_libraries(linuxrdp PRIVATE
     Threads::Threads
+    ${CMAKE_DL_LIBS}
     PkgConfig::FREERDP_SERVER
     PkgConfig::FREERDP
     PkgConfig::WINPR
