@@ -16,8 +16,9 @@ sudo apt-get install -y xserver-xorg-core xserver-xorg-video-dummy xvfb xsel xcl
 echo "[2/4] Installing binary to /usr/local/bin/linuxrdp..."
 sudo install -m 755 "$ROOT_DIR/build/linuxrdp" /usr/local/bin/linuxrdp
 
-echo "[3/4] Installing config and TLS certs to /etc/linuxrdp/..."
-sudo mkdir -p /etc/linuxrdp/certs
+echo "[3/4] Installing config, Xorg dummy config, and TLS certs to /etc/linuxrdp/..."
+sudo mkdir -p /etc/linuxrdp/certs /etc/X11
+sudo install -m 644 "$ROOT_DIR/config/xorg-linuxrdp.conf" /etc/X11/xorg-linuxrdp.conf
 if [[ ! -f /etc/linuxrdp/linuxrdp.conf ]]; then
     sudo install -m 644 "$ROOT_DIR/config/linuxrdp.conf" /etc/linuxrdp/linuxrdp.conf
 fi
