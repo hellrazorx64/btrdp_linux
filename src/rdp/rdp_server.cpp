@@ -201,18 +201,45 @@ UINT on_rdpgfx_caps_advertise(
         return status;
     }
 
-    // Reset graphics and create our primary surface matching the X11 capture size.
+    // Reset graphics using the client's actual monitor layout (supports multi-monitor fullscreen).
+    rdpSettings* settings = session->peer->context->settings;
+    UINT32 mon_count = freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount);
+    const auto* client_mons = static_cast<const rdpMonitor*>(
+        freerdp_settings_get_pointer(settings, FreeRDP_MonitorDefArray));
+
+    std::vector<MONITOR_DEF> monitors;
+    if (mon_count > 0 && mon_count <= 16 && client_mons) {
+        int32_t min_x = client_mons[0].x;
+        int32_t min_y = client_mons[0].y;
+        for (UINT32 i = 1; i < mon_count; ++i) {
+            min_x = std::min(min_x, client_mons[i].x);
+            min_y = std::min(min_y, client_mons[i].y);
+        }
+        monitors.reserve(mon_count);
+        for (UINT32 i = 0; i < mon_count; ++i) {
+            MONITOR_DEF m{};
+            m.left = client_mons[i].x - min_x;
+            m.top = client_mons[i].y - min_y;
+            m.right = m.left + client_mons[i].width - 1;
+            m.bottom = m.top + client_mons[i].height - 1;
+            m.flags = client_mons[i].is_primary ? MONITOR_PRIMARY : 0;
+            monitors.push_back(m);
+        }
+    } else {
+        MONITOR_DEF m{};
+        m.left = 0;
+        m.top = 0;
+        m.right = session->capture.width() - 1;
+        m.bottom = session->capture.height() - 1;
+        m.flags = MONITOR_PRIMARY;
+        monitors.push_back(m);
+    }
+
     RDPGFX_RESET_GRAPHICS_PDU reset{};
     reset.width = static_cast<UINT32>(session->capture.width());
     reset.height = static_cast<UINT32>(session->capture.height());
-    reset.monitorCount = 1;
-    MONITOR_DEF monitor{};
-    monitor.left = 0;
-    monitor.top = 0;
-    monitor.right = session->capture.width() - 1;
-    monitor.bottom = session->capture.height() - 1;
-    monitor.flags = MONITOR_PRIMARY;
-    reset.monitorDefArray = &monitor;
+    reset.monitorCount = static_cast<UINT32>(monitors.size());
+    reset.monitorDefArray = monitors.data();
     status = context->ResetGraphics(context, &reset);
     if (status != CHANNEL_RC_OK) {
         std::cerr << "[rdpgfx] ResetGraphics failed: " << status << "\n";
