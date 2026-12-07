@@ -36,6 +36,17 @@ namespace linuxrdp {
 
 namespace {
 
+struct MonitorSurface {
+    uint16_t surface_id = 1;
+    int32_t x = 0;
+    int32_t y = 0;
+    int32_t width = 0;
+    int32_t height = 0;
+    bool is_primary = false;
+    std::unique_ptr<H264Encoder> h264;
+    bool h264_ready = false;
+};
+
 struct PeerSession {
     freerdp_peer* peer = nullptr;
     ServerConfig config;
@@ -47,17 +58,15 @@ struct PeerSession {
     AudioChannel audio;
 
     X11Capture capture;
-    H264Encoder h264;
     ActivityClassifier classifier;
+    std::vector<MonitorSurface> surfaces;
 
     std::atomic<bool> activated{false};
     std::atomic<bool> active{false};
     std::atomic<bool> gfx_ready{false};
-    std::atomic<bool> h264_ready{false};
     std::atomic<bool> avc420_supported{false};
     std::thread render_thread;
 
-    uint16_t surface_id = 1;
     uint32_t next_frame_id = 1;
     std::mutex gfx_mutex;
     std::mutex ack_mutex;
@@ -115,22 +124,41 @@ UINT on_disp_monitor_layout(
         std::cerr << "[disp] X11Capture reinit failed\n";
         return CHANNEL_RC_OK;
     }
-    session->h264.init(session->capture.width(), session->capture.height(), session->config.max_fps);
 
-    RDPGFX_DELETE_SURFACE_PDU del_surf{};
-    del_surf.surfaceId = session->surface_id;
-    session->rdpgfx->DeleteSurface(session->rdpgfx, &del_surf);
+    for (const auto& s : session->surfaces) {
+        RDPGFX_DELETE_SURFACE_PDU del_surf{};
+        del_surf.surfaceId = s.surface_id;
+        session->rdpgfx->DeleteSurface(session->rdpgfx, &del_surf);
+    }
+    session->surfaces.clear();
 
     std::vector<MONITOR_DEF> monitors;
     monitors.reserve(pdu->NumMonitors);
     for (UINT32 i = 0; i < pdu->NumMonitors; ++i) {
+        int32_t mx = pdu->Monitors[i].Left - min_x;
+        int32_t my = pdu->Monitors[i].Top - min_y;
+        int32_t mw = std::min<int32_t>(static_cast<int32_t>(pdu->Monitors[i].Width), session->capture.width() - mx);
+        int32_t mh = std::min<int32_t>(static_cast<int32_t>(pdu->Monitors[i].Height), session->capture.height() - my);
+        if (mw <= 0 || mh <= 0) continue;
+
         MONITOR_DEF m{};
-        m.left = pdu->Monitors[i].Left - min_x;
-        m.top = pdu->Monitors[i].Top - min_y;
-        m.right = m.left + static_cast<INT32>(pdu->Monitors[i].Width) - 1;
-        m.bottom = m.top + static_cast<INT32>(pdu->Monitors[i].Height) - 1;
+        m.left = mx;
+        m.top = my;
+        m.right = mx + mw - 1;
+        m.bottom = my + mh - 1;
         m.flags = (pdu->Monitors[i].Flags & DISPLAY_CONTROL_MONITOR_PRIMARY) ? MONITOR_PRIMARY : 0;
         monitors.push_back(m);
+
+        MonitorSurface ms{};
+        ms.surface_id = static_cast<uint16_t>(session->surfaces.size() + 1);
+        ms.x = mx;
+        ms.y = my;
+        ms.width = mw;
+        ms.height = mh;
+        ms.is_primary = (m.flags & MONITOR_PRIMARY) != 0;
+        ms.h264 = std::make_unique<H264Encoder>();
+        ms.h264_ready = ms.h264->init(mw, mh, session->config.max_fps);
+        session->surfaces.push_back(std::move(ms));
     }
 
     RDPGFX_RESET_GRAPHICS_PDU reset{};
@@ -140,18 +168,20 @@ UINT on_disp_monitor_layout(
     reset.monitorDefArray = monitors.data();
     session->rdpgfx->ResetGraphics(session->rdpgfx, &reset);
 
-    RDPGFX_CREATE_SURFACE_PDU create_surf{};
-    create_surf.surfaceId = session->surface_id;
-    create_surf.width = static_cast<UINT16>(session->capture.width());
-    create_surf.height = static_cast<UINT16>(session->capture.height());
-    create_surf.pixelFormat = GFX_PIXEL_FORMAT_XRGB_8888;
-    session->rdpgfx->CreateSurface(session->rdpgfx, &create_surf);
+    for (const auto& ms : session->surfaces) {
+        RDPGFX_CREATE_SURFACE_PDU create_surf{};
+        create_surf.surfaceId = ms.surface_id;
+        create_surf.width = static_cast<UINT16>(ms.width);
+        create_surf.height = static_cast<UINT16>(ms.height);
+        create_surf.pixelFormat = GFX_PIXEL_FORMAT_XRGB_8888;
+        session->rdpgfx->CreateSurface(session->rdpgfx, &create_surf);
 
-    RDPGFX_MAP_SURFACE_TO_OUTPUT_PDU map_out{};
-    map_out.surfaceId = session->surface_id;
-    map_out.outputOriginX = 0;
-    map_out.outputOriginY = 0;
-    session->rdpgfx->MapSurfaceToOutput(session->rdpgfx, &map_out);
+        RDPGFX_MAP_SURFACE_TO_OUTPUT_PDU map_out{};
+        map_out.surfaceId = ms.surface_id;
+        map_out.outputOriginX = static_cast<UINT32>(ms.x);
+        map_out.outputOriginY = static_cast<UINT32>(ms.y);
+        session->rdpgfx->MapSurfaceToOutput(session->rdpgfx, &map_out);
+    }
 
     session->gfx_ready = true;
     return CHANNEL_RC_OK;
@@ -209,6 +239,7 @@ UINT on_rdpgfx_caps_advertise(
         freerdp_settings_get_pointer(settings, FreeRDP_MonitorDefArray));
 
     std::vector<MONITOR_DEF> monitors;
+    session->surfaces.clear();
     if (mon_count > 0 && mon_count <= 16 && client_mons) {
         int32_t min_x = client_mons[0].x;
         int32_t min_y = client_mons[0].y;
@@ -218,15 +249,33 @@ UINT on_rdpgfx_caps_advertise(
         }
         monitors.reserve(mon_count);
         for (UINT32 i = 0; i < mon_count; ++i) {
+            int32_t mx = client_mons[i].x - min_x;
+            int32_t my = client_mons[i].y - min_y;
+            int32_t mw = std::min<int32_t>(client_mons[i].width, session->capture.width() - mx);
+            int32_t mh = std::min<int32_t>(client_mons[i].height, session->capture.height() - my);
+            if (mw <= 0 || mh <= 0) continue;
+
             MONITOR_DEF m{};
-            m.left = client_mons[i].x - min_x;
-            m.top = client_mons[i].y - min_y;
-            m.right = m.left + client_mons[i].width - 1;
-            m.bottom = m.top + client_mons[i].height - 1;
+            m.left = mx;
+            m.top = my;
+            m.right = mx + mw - 1;
+            m.bottom = my + mh - 1;
             m.flags = client_mons[i].is_primary ? MONITOR_PRIMARY : 0;
             monitors.push_back(m);
+
+            MonitorSurface ms{};
+            ms.surface_id = static_cast<uint16_t>(session->surfaces.size() + 1);
+            ms.x = mx;
+            ms.y = my;
+            ms.width = mw;
+            ms.height = mh;
+            ms.is_primary = (m.flags & MONITOR_PRIMARY) != 0;
+            ms.h264 = std::make_unique<H264Encoder>();
+            ms.h264_ready = ms.h264->init(mw, mh, session->config.max_fps);
+            session->surfaces.push_back(std::move(ms));
         }
-    } else {
+    }
+    if (session->surfaces.empty()) {
         MONITOR_DEF m{};
         m.left = 0;
         m.top = 0;
@@ -234,6 +283,17 @@ UINT on_rdpgfx_caps_advertise(
         m.bottom = session->capture.height() - 1;
         m.flags = MONITOR_PRIMARY;
         monitors.push_back(m);
+
+        MonitorSurface ms{};
+        ms.surface_id = 1;
+        ms.x = 0;
+        ms.y = 0;
+        ms.width = session->capture.width();
+        ms.height = session->capture.height();
+        ms.is_primary = true;
+        ms.h264 = std::make_unique<H264Encoder>();
+        ms.h264_ready = ms.h264->init(ms.width, ms.height, session->config.max_fps);
+        session->surfaces.push_back(std::move(ms));
     }
 
     RDPGFX_RESET_GRAPHICS_PDU reset{};
@@ -247,31 +307,34 @@ UINT on_rdpgfx_caps_advertise(
         return status;
     }
 
-    RDPGFX_CREATE_SURFACE_PDU create_surf{};
-    create_surf.surfaceId = session->surface_id;
-    create_surf.width = static_cast<UINT16>(session->capture.width());
-    create_surf.height = static_cast<UINT16>(session->capture.height());
-    create_surf.pixelFormat = GFX_PIXEL_FORMAT_XRGB_8888;
-    status = context->CreateSurface(context, &create_surf);
-    if (status != CHANNEL_RC_OK) {
-        std::cerr << "[rdpgfx] CreateSurface failed: " << status << "\n";
-        return status;
-    }
+    for (const auto& ms : session->surfaces) {
+        RDPGFX_CREATE_SURFACE_PDU create_surf{};
+        create_surf.surfaceId = ms.surface_id;
+        create_surf.width = static_cast<UINT16>(ms.width);
+        create_surf.height = static_cast<UINT16>(ms.height);
+        create_surf.pixelFormat = GFX_PIXEL_FORMAT_XRGB_8888;
+        status = context->CreateSurface(context, &create_surf);
+        if (status != CHANNEL_RC_OK) {
+            std::cerr << "[rdpgfx] CreateSurface failed: " << status << "\n";
+            return status;
+        }
 
-    RDPGFX_MAP_SURFACE_TO_OUTPUT_PDU map_out{};
-    map_out.surfaceId = session->surface_id;
-    map_out.outputOriginX = 0;
-    map_out.outputOriginY = 0;
-    status = context->MapSurfaceToOutput(context, &map_out);
-    if (status != CHANNEL_RC_OK) {
-        std::cerr << "[rdpgfx] MapSurfaceToOutput failed: " << status << "\n";
-        return status;
+        RDPGFX_MAP_SURFACE_TO_OUTPUT_PDU map_out{};
+        map_out.surfaceId = ms.surface_id;
+        map_out.outputOriginX = static_cast<UINT32>(ms.x);
+        map_out.outputOriginY = static_cast<UINT32>(ms.y);
+        status = context->MapSurfaceToOutput(context, &map_out);
+        if (status != CHANNEL_RC_OK) {
+            std::cerr << "[rdpgfx] MapSurfaceToOutput failed: " << status << "\n";
+            return status;
+        }
     }
 
     session->gfx_ready = true;
-    std::cout << "[rdpgfx] Surface ready (" << session->capture.width() << "x"
-              << session->capture.height() << "), cap=0x" << std::hex << selected.version
-              << std::dec << ", AVC420=" << (session->avc420_supported ? "yes" : "no") << "\n";
+    std::cout << "[rdpgfx] " << session->surfaces.size() << " monitor surface(s) ready (total "
+              << session->capture.width() << "x" << session->capture.height()
+              << "), cap=0x" << std::hex << selected.version << std::dec
+              << ", AVC420=" << (session->avc420_supported ? "yes" : "no") << "\n";
     return CHANNEL_RC_OK;
 }
 
@@ -294,19 +357,23 @@ UINT on_rdpgfx_frame_ack(
     return CHANNEL_RC_OK;
 }
 
-void send_crisp_frame(PeerSession* session, const CapturedFrame& frame, uint32_t frame_id) {
+void send_crisp_frame(
+    PeerSession* session,
+    const MonitorSurface& ms,
+    const CapturedFrame& frame,
+    const std::vector<Rect>& local_rects,
+    uint32_t frame_id) {
+
     std::lock_guard<std::mutex> lock(session->gfx_mutex);
     RDPGFX_START_FRAME_PDU start{};
     start.frameId = frame_id;
     start.timestamp = frame_id * 16;
     session->rdpgfx->StartFrame(session->rdpgfx, &start);
 
-    // Tile uncompressed BGRA updates into <= 64x64 chunks so no single
-    // SurfaceCommand exceeds mstsc.exe's PDU/segment limits.
     constexpr int32_t kTileSize = 64;
     std::vector<uint8_t> tile;
 
-    for (const auto& r : frame.dirty_rects) {
+    for (const auto& r : local_rects) {
         for (int32_t ty = r.y; ty < r.y + r.height; ty += kTileSize) {
             int32_t th = std::min(kTileSize, r.y + r.height - ty);
             for (int32_t tx = r.x; tx < r.x + r.width; tx += kTileSize) {
@@ -315,15 +382,15 @@ void send_crisp_frame(PeerSession* session, const CapturedFrame& frame, uint32_t
                 tile.resize(static_cast<size_t>(tw) * th * 4);
                 for (int32_t row = 0; row < th; ++row) {
                     const uint8_t* src = frame.bgra_data +
-                                         static_cast<size_t>(ty + row) * frame.stride +
-                                         static_cast<size_t>(tx) * 4;
+                                         static_cast<size_t>(ms.y + ty + row) * frame.stride +
+                                         static_cast<size_t>(ms.x + tx) * 4;
                     std::memcpy(tile.data() + static_cast<size_t>(row) * tw * 4,
                                 src,
                                 static_cast<size_t>(tw) * 4);
                 }
 
                 RDPGFX_SURFACE_COMMAND cmd{};
-                cmd.surfaceId = session->surface_id;
+                cmd.surfaceId = ms.surface_id;
                 cmd.codecId = RDPGFX_CODECID_UNCOMPRESSED;
                 cmd.format = PIXEL_FORMAT_BGRX32;
                 cmd.left = static_cast<UINT32>(tx);
@@ -347,9 +414,8 @@ void send_crisp_frame(PeerSession* session, const CapturedFrame& frame, uint32_t
 
 void send_avc420_frame(
     PeerSession* session,
+    const MonitorSurface& ms,
     const EncodedH264Frame& encoded,
-    int32_t width,
-    int32_t height,
     uint32_t frame_id) {
 
     std::lock_guard<std::mutex> lock(session->gfx_mutex);
@@ -365,8 +431,8 @@ void send_avc420_frame(
     RECTANGLE_16 region{};
     region.left = 0;
     region.top = 0;
-    region.right = static_cast<UINT16>(width & ~1);
-    region.bottom = static_cast<UINT16>(height & ~1);
+    region.right = static_cast<UINT16>(ms.width & ~1);
+    region.bottom = static_cast<UINT16>(ms.height & ~1);
 
     RDPGFX_H264_QUANT_QUALITY quant{};
     quant.qp = static_cast<BYTE>(encoded.qp);
@@ -380,15 +446,15 @@ void send_avc420_frame(
     avc420.data = const_cast<BYTE*>(encoded.annexb_data.data());
 
     RDPGFX_SURFACE_COMMAND cmd{};
-    cmd.surfaceId = session->surface_id;
+    cmd.surfaceId = ms.surface_id;
     cmd.codecId = RDPGFX_CODECID_AVC420;
     cmd.format = PIXEL_FORMAT_BGRX32;
     cmd.left = 0;
     cmd.top = 0;
-    cmd.right = static_cast<UINT32>(width & ~1);
-    cmd.bottom = static_cast<UINT32>(height & ~1);
-    cmd.width = static_cast<UINT32>(width & ~1);
-    cmd.height = static_cast<UINT32>(height & ~1);
+    cmd.right = static_cast<UINT32>(ms.width & ~1);
+    cmd.bottom = static_cast<UINT32>(ms.height & ~1);
+    cmd.width = static_cast<UINT32>(ms.width & ~1);
+    cmd.height = static_cast<UINT32>(ms.height & ~1);
     cmd.extra = &avc420;
 
     UINT status = session->rdpgfx->SurfaceFrameCommand(session->rdpgfx, &cmd, &start, &end);
@@ -396,6 +462,7 @@ void send_avc420_frame(
         std::cerr << "[rdpgfx] SurfaceFrameCommand(AVC420) failed: " << status << "\n";
     } else if (frame_id <= 3) {
         std::cout << "[rdpgfx] Sent AVC420 frame #" << frame_id
+                  << " on surface " << ms.surface_id
                   << " (" << encoded.annexb_data.size() << " bytes)\n";
     }
 }
@@ -439,29 +506,48 @@ void render_loop(PeerSession* session) {
                       << " (dirty=" << static_cast<int>(decision.dirty_ratio * 100) << "%)\n";
         }
 
-        uint32_t frame_id = session->next_frame_id++;
-        {
-            std::lock_guard<std::mutex> lock(session->ack_mutex);
-            session->inflight_frames[frame_id] = now;
-        }
-
-        const bool use_avc420 =
-            session->h264_ready &&
-            session->avc420_supported &&
-            !decision.trigger_reconstruction &&
-            (decision.mode == StreamMode::STREAMING_FLUID || frame.full_frame);
-
-        if (use_avc420) {
-            if (session->h264.encode_bgra(
-                    frame.bgra_data, frame.stride, decision.target_qp,
-                    decision.force_keyframe || frame.full_frame,
-                    encoded)) {
-                send_avc420_frame(session, encoded, frame.width, frame.height, frame_id);
+        for (auto& ms : session->surfaces) {
+            std::vector<Rect> local_rects;
+            if (frame.full_frame) {
+                local_rects.push_back({0, 0, ms.width, ms.height});
+            } else {
+                for (const auto& r : frame.dirty_rects) {
+                    int32_t x1 = std::max(r.x, ms.x);
+                    int32_t y1 = std::max(r.y, ms.y);
+                    int32_t x2 = std::min(r.x + r.width, ms.x + ms.width);
+                    int32_t y2 = std::min(r.y + r.height, ms.y + ms.height);
+                    if (x2 > x1 && y2 > y1) {
+                        local_rects.push_back({x1 - ms.x, y1 - ms.y, x2 - x1, y2 - y1});
+                    }
+                }
             }
-        } else {
-            // STATIC_CRISP (small dirty rects) or RECONSTRUCTING pass:
-            // pixel-perfect 4:4:4 RGB tiles with zero chroma subsampling blur.
-            send_crisp_frame(session, frame, frame_id);
+            if (local_rects.empty()) continue;
+
+            uint32_t frame_id = session->next_frame_id++;
+            {
+                std::lock_guard<std::mutex> lock(session->ack_mutex);
+                session->inflight_frames[frame_id] = now;
+            }
+
+            const bool use_avc420 =
+                ms.h264_ready &&
+                session->avc420_supported &&
+                !decision.trigger_reconstruction &&
+                (decision.mode == StreamMode::STREAMING_FLUID || frame.full_frame);
+
+            if (use_avc420) {
+                const uint8_t* mon_ptr = frame.bgra_data +
+                                         static_cast<size_t>(ms.y) * frame.stride +
+                                         static_cast<size_t>(ms.x) * 4;
+                if (ms.h264->encode_bgra(
+                        mon_ptr, frame.stride, decision.target_qp,
+                        decision.force_keyframe || frame.full_frame,
+                        encoded)) {
+                    send_avc420_frame(session, ms, encoded, frame_id);
+                }
+            } else {
+                send_crisp_frame(session, ms, frame, local_rects, frame_id);
+            }
         }
 
         int sleep_ms = std::max(1, 1000 / std::max(1, decision.target_fps));
@@ -522,17 +608,6 @@ BOOL on_peer_post_connect(freerdp_peer* client) {
 
     if (!session->capture.init(session->config.display)) {
         return FALSE;
-    }
-    if (session->h264.init(
-            session->capture.width(),
-            session->capture.height(),
-            session->config.max_fps)) {
-        session->h264_ready = true;
-    } else {
-        std::cerr << "[h264] Resolution " << session->capture.width() << "x"
-                  << session->capture.height()
-                  << " exceeds H.264 limit; falling back to 4:4:4 tile mode\n";
-        session->h264_ready = false;
     }
 
     freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, static_cast<UINT32>(session->capture.width()));
