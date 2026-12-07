@@ -4,6 +4,7 @@
 #include <csignal>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <sys/wait.h>
 #include <thread>
@@ -65,9 +66,54 @@ std::string SessionLauncher::ensure_session(
     std::string dpy = ":" + std::to_string(d);
     std::string geom = std::to_string(width) + "x" + std::to_string(height) + "x24";
 
+    // Prefer Xorg + dummy driver (supports XRandR 1.5 multi-monitor boundaries);
+    // fall back to Xvfb if Xorg/dummy is unavailable.
+    bool use_xorg_dummy =
+        std::filesystem::exists("/usr/lib/xorg/modules/drivers/dummy_drv.so") &&
+        (std::filesystem::exists("/usr/bin/Xorg") || std::filesystem::exists("/usr/lib/xorg/Xorg"));
+
+    std::string xorg_conf = "/tmp/linuxrdp-xorg-" + std::to_string(d) + ".conf";
+    std::string xorg_log = "/tmp/linuxrdp-xorg-" + std::to_string(d) + ".log";
+    if (use_xorg_dummy) {
+        std::ofstream out(xorg_conf);
+        out << "Section \"ServerFlags\"\n"
+            << "    Option \"DontVTSwitch\" \"true\"\n"
+            << "    Option \"AllowMouseOpenFail\" \"true\"\n"
+            << "    Option \"AutoAddDevices\" \"false\"\n"
+            << "EndSection\n"
+            << "Section \"Device\"\n"
+            << "    Identifier \"DummyDevice\"\n"
+            << "    Driver \"dummy\"\n"
+            << "    VideoRam 262144\n"
+            << "EndSection\n"
+            << "Section \"Monitor\"\n"
+            << "    Identifier \"DummyMonitor\"\n"
+            << "    HorizSync 1.0 - 2000.0\n"
+            << "    VertRefresh 1.0 - 200.0\n"
+            << "EndSection\n"
+            << "Section \"Screen\"\n"
+            << "    Identifier \"DummyScreen\"\n"
+            << "    Device \"DummyDevice\"\n"
+            << "    Monitor \"DummyMonitor\"\n"
+            << "    DefaultDepth 24\n"
+            << "    SubSection \"Display\"\n"
+            << "        Depth 24\n"
+            << "        Virtual " << width << " " << height << "\n"
+            << "    EndSubSection\n"
+            << "EndSection\n";
+    }
+
     pid_t pid = fork();
     if (pid == 0) {
         setsid();
+        if (use_xorg_dummy) {
+            execlp("Xorg", "Xorg", dpy.c_str(),
+                   "-config", xorg_conf.c_str(),
+                   "-logfile", xorg_log.c_str(),
+                   "-nolisten", "tcp",
+                   "-noreset",
+                   nullptr);
+        }
         execlp("Xvfb", "Xvfb", dpy.c_str(),
                "-screen", "0", geom.c_str(),
                "+extension", "RANDR",
@@ -78,14 +124,13 @@ std::string SessionLauncher::ensure_session(
         _exit(127);
     }
     if (pid < 0) {
-        std::cerr << "[session] Failed to fork Xvfb\n";
+        std::cerr << "[session] Failed to fork X server\n";
         return {};
     }
     xvfb_pid_ = pid;
 
-    if (!wait_for_x11_socket(d, 4000)) {
-        std::cerr << "[session] Timed out waiting for Xvfb on " << dpy
-                  << " (is xvfb installed? sudo apt install xvfb)\n";
+    if (!wait_for_x11_socket(d, 5000)) {
+        std::cerr << "[session] Timed out waiting for X server on " << dpy << "\n";
         shutdown();
         return {};
     }

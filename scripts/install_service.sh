@@ -10,8 +10,8 @@ if [[ ! -x "$ROOT_DIR/build/linuxrdp" ]]; then
     exec "$ROOT_DIR/install.sh"
 fi
 
-echo "[1/4] Ensuring xvfb, xsel, xclip, and pulseaudio-utils are installed..."
-sudo apt-get install -y xvfb xsel xclip pulseaudio-utils x11-xserver-utils
+echo "[1/4] Ensuring Xorg dummy driver, xvfb, xsel, xclip, and pulseaudio-utils are installed..."
+sudo apt-get install -y xserver-xorg-core xserver-xorg-video-dummy xvfb xsel xclip pulseaudio-utils x11-xserver-utils
 
 echo "[2/4] Installing binary to /usr/local/bin/linuxrdp..."
 sudo install -m 755 "$ROOT_DIR/build/linuxrdp" /usr/local/bin/linuxrdp
