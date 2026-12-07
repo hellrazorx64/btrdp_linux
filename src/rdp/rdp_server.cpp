@@ -142,10 +142,10 @@ UINT on_disp_monitor_layout(
         if (mw <= 0 || mh <= 0) continue;
 
         MONITOR_DEF m{};
-        m.left = mx;
-        m.top = my;
-        m.right = mx + mw - 1;
-        m.bottom = my + mh - 1;
+        m.left = pdu->Monitors[i].Left;
+        m.top = pdu->Monitors[i].Top;
+        m.right = pdu->Monitors[i].Left + mw - 1;
+        m.bottom = pdu->Monitors[i].Top + mh - 1;
         m.flags = (pdu->Monitors[i].Flags & DISPLAY_CONTROL_MONITOR_PRIMARY) ? MONITOR_PRIMARY : 0;
         monitors.push_back(m);
 
@@ -256,10 +256,10 @@ UINT on_rdpgfx_caps_advertise(
             if (mw <= 0 || mh <= 0) continue;
 
             MONITOR_DEF m{};
-            m.left = mx;
-            m.top = my;
-            m.right = mx + mw - 1;
-            m.bottom = my + mh - 1;
+            m.left = client_mons[i].x;
+            m.top = client_mons[i].y;
+            m.right = client_mons[i].x + mw - 1;
+            m.bottom = client_mons[i].y + mh - 1;
             m.flags = client_mons[i].is_primary ? MONITOR_PRIMARY : 0;
             monitors.push_back(m);
 
