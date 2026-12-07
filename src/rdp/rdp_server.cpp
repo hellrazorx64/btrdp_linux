@@ -487,6 +487,24 @@ void render_loop(PeerSession* session) {
 
     while (session->active) {
         auto now = std::chrono::steady_clock::now();
+
+        // Backpressure: don't flood mstsc.exe if >= 4 frames are still unacknowledged
+        // (with a 500ms staleness timeout so we never stall).
+        {
+            std::lock_guard<std::mutex> lock(session->ack_mutex);
+            for (auto it = session->inflight_frames.begin(); it != session->inflight_frames.end();) {
+                if (std::chrono::duration_cast<std::chrono::milliseconds>(now - it->second).count() > 500) {
+                    it = session->inflight_frames.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            if (session->inflight_frames.size() >= 4) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                continue;
+            }
+        }
+
         bool reconstruct_idle = session->classifier.should_reconstruct_idle(now);
 
         if (!session->capture.capture(frame, reconstruct_idle)) {
