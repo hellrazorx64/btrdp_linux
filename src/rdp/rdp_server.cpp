@@ -83,7 +83,7 @@ inline PeerSession* get_session(rdpContext* ctx) {
 }
 
 void apply_xrandr_monitors(const std::string& display, const std::vector<MonitorSurface>& surfaces) {
-    if (display.empty() || surfaces.size() <= 1) return;
+    if (display.empty() || surfaces.empty()) return;
 
     // Discover all connected Xorg outputs (e.g. DUMMY0, DUMMY1, DUMMY2 with multi-CRTC dummy).
     std::vector<std::string> outputs;
@@ -99,6 +99,21 @@ void apply_xrandr_monitors(const std::string& display, const std::vector<Monitor
             }
             pclose(p);
         }
+    }
+
+    if (surfaces.size() == 1) {
+        if (!outputs.empty()) {
+            const auto& ms = surfaces[0];
+            std::string mname = "rdp_" + std::to_string(ms.width) + "x" + std::to_string(ms.height);
+            std::string cmd = "DISPLAY=" + display + " sh -c '"
+                "ML=$(cvt " + std::to_string(ms.width) + " " + std::to_string(ms.height) +
+                " 60 | awk \"/Modeline/{sub(/^.*Modeline \\\"[^\\\"]+\\\" /,\\\"\\\"); print}\"); "
+                "xrandr --newmode " + mname + " $ML 2>/dev/null || true; "
+                "xrandr --addmode " + outputs[0] + " " + mname + " 2>/dev/null || true; "
+                "xrandr --output " + outputs[0] + " --mode " + mname + " --pos 0x0 --primary'";
+            (void)std::system(cmd.c_str());
+        }
+        return;
     }
 
     // If Xorg exposes >= surfaces.size() real CRTC outputs (e.g. DUMMY0..DUMMY3),
