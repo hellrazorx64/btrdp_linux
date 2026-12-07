@@ -525,7 +525,10 @@ BOOL on_peer_post_connect(freerdp_peer* client) {
             session->capture.width(),
             session->capture.height(),
             session->config.max_fps)) {
-        return FALSE;
+        std::cerr << "[h264] Resolution " << session->capture.width() << "x"
+                  << session->capture.height()
+                  << " exceeds H.264 limit; falling back to 4:4:4 tile mode\n";
+        session->avc420_supported = false;
     }
 
     freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, static_cast<UINT32>(session->capture.width()));
