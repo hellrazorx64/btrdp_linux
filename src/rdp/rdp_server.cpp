@@ -95,8 +95,11 @@ void apply_xrandr_monitors(const std::string& display, const std::vector<Monitor
                           std::to_string(ms.width) + "/" + std::to_string(w_mm) + "x" +
                           std::to_string(ms.height) + "/" + std::to_string(h_mm) + "+" +
                           std::to_string(ms.x) + "+" + std::to_string(ms.y) +
-                          (i == 0 ? " screen" : " none") + " >/dev/null 2>&1";
-        (void)std::system(cmd.c_str());
+                          " none";
+        int rc = std::system(cmd.c_str());
+        if (rc != 0) {
+            std::cerr << "[xrandr] Failed to set monitor " << name << " (rc=" << rc << ")\n";
+        }
     }
     std::cout << "[xrandr] Configured " << surfaces.size()
               << " logical XRandR 1.5 monitors on " << display << "\n";
