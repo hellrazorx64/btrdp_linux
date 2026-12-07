@@ -728,6 +728,13 @@ BOOL on_peer_post_connect(freerdp_peer* client) {
             return FALSE;
         }
         session->config.display = dpy;
+
+        // If reconnecting with a different monitor count/layout (e.g. 3 -> 5 or 3 -> 1),
+        // resize the existing X11 framebuffer before X11Capture::init() reads root bounds.
+        std::string fb_cmd = "DISPLAY=" + dpy + " xrandr --fb " +
+                             std::to_string(req_w) + "x" + std::to_string(req_h) +
+                             " >/dev/null 2>&1";
+        (void)std::system(fb_cmd.c_str());
     }
 
     if (!session->capture.init(session->config.display)) {
