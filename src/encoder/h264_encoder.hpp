@@ -24,7 +24,7 @@ public:
     H264Encoder(const H264Encoder&) = delete;
     H264Encoder& operator=(const H264Encoder&) = delete;
 
-    bool init(int32_t width, int32_t height, int32_t fps = 60);
+    bool init(int32_t width, int32_t height, int32_t fps = 60, int32_t max_bitrate_kbps = 3000);
     void shutdown();
 
     bool encode_bgra(

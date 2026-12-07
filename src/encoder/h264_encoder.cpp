@@ -9,7 +9,7 @@ H264Encoder::~H264Encoder() {
     shutdown();
 }
 
-bool H264Encoder::init(int32_t width, int32_t height, int32_t fps) {
+bool H264Encoder::init(int32_t width, int32_t height, int32_t fps, int32_t max_bitrate_kbps) {
     shutdown();
 
     // H.264 YUV420P requires even dimensions.
@@ -52,8 +52,12 @@ bool H264Encoder::init(int32_t width, int32_t height, int32_t fps) {
     param.b_annexb = 1;
     param.i_keyint_max = fps * 2;
     param.rc.i_rc_method = X264_RC_CRF;
-    param.rc.f_rf_constant = 24.0f;
-    param.rc.f_rf_constant_max = 35.0f;
+    param.rc.f_rf_constant = 25.0f;
+    param.rc.f_rf_constant_max = 38.0f;
+    if (max_bitrate_kbps > 0) {
+        param.rc.i_vbv_max_bitrate = max_bitrate_kbps;
+        param.rc.i_vbv_buffer_size = max_bitrate_kbps / 2;
+    }
     param.vui.b_fullrange = 1;
     param.vui.i_colorprim = 1;  // BT.709
     param.vui.i_transfer = 1;   // BT.709

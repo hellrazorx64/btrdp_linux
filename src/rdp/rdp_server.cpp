@@ -85,25 +85,51 @@ inline PeerSession* get_session(rdpContext* ctx) {
 void apply_xrandr_monitors(const std::string& display, const std::vector<MonitorSurface>& surfaces) {
     if (display.empty() || surfaces.size() <= 1) return;
 
-    // Discover the active Xorg output name (e.g. DUMMY0 / default) so RDP-0 claims it
-    // and replaces the single giant auto-monitor in XRandR 1.5.
-    std::string out_name = "none";
+    // Discover all connected Xorg outputs (e.g. DUMMY0, DUMMY1, DUMMY2 with multi-CRTC dummy).
+    std::vector<std::string> outputs;
     {
-        std::string q = "DISPLAY=" + display + " xrandr 2>/dev/null | awk '/ connected/{print $1; exit}'";
+        std::string q = "DISPLAY=" + display + " xrandr 2>/dev/null | awk '/ connected| disconnected/{print $1}'";
         FILE* p = popen(q.c_str(), "r");
         if (p) {
             char buf[128]{};
-            if (std::fgets(buf, sizeof(buf), p)) {
-                out_name = buf;
-                while (!out_name.empty() && (out_name.back() == '\n' || out_name.back() == '\r')) {
-                    out_name.pop_back();
-                }
+            while (std::fgets(buf, sizeof(buf), p)) {
+                std::string s = buf;
+                while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+                if (!s.empty()) outputs.push_back(s);
             }
             pclose(p);
         }
-        if (out_name.empty()) out_name = "none";
     }
 
+    // If Xorg exposes >= surfaces.size() real CRTC outputs (e.g. DUMMY0..DUMMY3),
+    // configure each output natively so XFCE/KDE/MATE see true physical monitors!
+    if (outputs.size() >= surfaces.size()) {
+        std::string cmd = "DISPLAY=" + display + " sh -c '";
+        for (size_t i = 0; i < surfaces.size(); ++i) {
+            const auto& ms = surfaces[i];
+            std::string mname = "rdp_" + std::to_string(ms.width) + "x" + std::to_string(ms.height);
+            cmd += "ML=$(cvt " + std::to_string(ms.width) + " " + std::to_string(ms.height) +
+                   " 60 | awk \"/Modeline/{sub(/^.*Modeline \\\"[^\\\"]+\\\" /,\\\"\\\"); print}\"); "
+                   "xrandr --newmode " + mname + " $ML 2>/dev/null || true; "
+                   "xrandr --addmode " + outputs[i] + " " + mname + " 2>/dev/null || true; ";
+        }
+        cmd += "xrandr";
+        for (size_t i = 0; i < surfaces.size(); ++i) {
+            const auto& ms = surfaces[i];
+            std::string mname = "rdp_" + std::to_string(ms.width) + "x" + std::to_string(ms.height);
+            cmd += " --output " + outputs[i] + " --mode " + mname +
+                   " --pos " + std::to_string(ms.x) + "x" + std::to_string(ms.y);
+            if (ms.is_primary) cmd += " --primary";
+        }
+        cmd += "'";
+        int rc = std::system(cmd.c_str());
+        std::cout << "[xrandr] Configured " << surfaces.size()
+                  << " real multi-CRTC outputs on " << display << " (rc=" << rc << ")\n";
+        return;
+    }
+
+    // Fallback: XRandR 1.5 virtual monitors on a single CRTC output.
+    std::string out_name = outputs.empty() ? "none" : outputs[0];
     for (size_t i = 0; i < surfaces.size(); ++i) {
         const auto& ms = surfaces[i];
         int32_t w_mm = std::max(1, ms.width * 254 / 960);
@@ -117,10 +143,7 @@ void apply_xrandr_monitors(const std::string& display, const std::vector<Monitor
                           std::to_string(ms.height) + "/" + std::to_string(h_mm) + "+" +
                           std::to_string(ms.x) + "+" + std::to_string(ms.y) +
                           " " + output_arg;
-        int rc = std::system(cmd.c_str());
-        if (rc != 0) {
-            std::cerr << "[xrandr] Failed to set monitor " << name << " (rc=" << rc << ")\n";
-        }
+        (void)std::system(cmd.c_str());
     }
     std::cout << "[xrandr] Configured " << surfaces.size()
               << " logical XRandR 1.5 monitors on " << display
@@ -202,7 +225,7 @@ UINT on_disp_monitor_layout(
         ms.height = mh;
         ms.is_primary = (m.flags & MONITOR_PRIMARY) != 0;
         ms.h264 = std::make_unique<H264Encoder>();
-        ms.h264_ready = ms.h264->init(mw, mh, session->config.max_fps);
+        ms.h264_ready = ms.h264->init(mw, mh, session->config.max_fps, session->config.max_bitrate_kbps);
         session->surfaces.push_back(std::move(ms));
     }
 
@@ -338,7 +361,7 @@ UINT on_rdpgfx_caps_advertise(
         ms.height = session->capture.height();
         ms.is_primary = true;
         ms.h264 = std::make_unique<H264Encoder>();
-        ms.h264_ready = ms.h264->init(ms.width, ms.height, session->config.max_fps);
+        ms.h264_ready = ms.h264->init(ms.width, ms.height, session->config.max_fps, session->config.max_bitrate_kbps);
         session->surfaces.push_back(std::move(ms));
     }
 
@@ -609,7 +632,7 @@ void render_loop(PeerSession* session) {
                 (frame.full_frame ||
                  decision.trigger_reconstruction ||
                  decision.mode == StreamMode::STREAMING_FLUID ||
-                 mon_dirty_ratio >= 0.04);
+                 mon_dirty_ratio >= 0.015);
 
             if (use_avc420) {
                 const uint8_t* mon_ptr = frame.bgra_data +

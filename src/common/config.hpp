@@ -23,6 +23,7 @@ struct AppConfig {
     std::string nla_sam_file = "/etc/linuxrdp/sam";
 
     int32_t max_fps = 60;
+    int32_t max_bitrate_kbps = 3000; // Per-monitor VBV cap for low upload speeds
     double streaming_threshold = 0.25;
     int32_t reconstruct_ms = 350;
     bool require_auth = false;
