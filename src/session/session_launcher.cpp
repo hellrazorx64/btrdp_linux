@@ -92,10 +92,16 @@ std::string SessionLauncher::ensure_session(
             xvfb_pid_ = pid;
             if (wait_for_x11_socket(d, 3000)) {
                 x_started = true;
-                std::string fb_cmd = "DISPLAY=" + dpy + " xrandr --fb " +
-                                     std::to_string(width) + "x" + std::to_string(height) +
-                                     " >/dev/null 2>&1";
-                (void)std::system(fb_cmd.c_str());
+                // Add and activate an exact WxH mode on Xorg's dummy output so all monitors fit.
+                std::string mode_cmd =
+                    "DISPLAY=" + dpy + " sh -c '"
+                    "OUT=$(xrandr | awk \"/ connected/{print \\$1; exit}\"); "
+                    "ML=$(cvt " + std::to_string(width) + " " + std::to_string(height) + " 60 | awk \"/Modeline/{sub(/^.*Modeline \\\"[^\\\"]+\\\" /,\\\"\\\"); print}\"); "
+                    "xrandr --newmode rdp $ML 2>/dev/null || true; "
+                    "xrandr --addmode \"$OUT\" rdp 2>/dev/null || true; "
+                    "xrandr --output \"$OUT\" --mode rdp 2>/dev/null || xrandr --fb " +
+                    std::to_string(width) + "x" + std::to_string(height) + " 2>/dev/null || true'";
+                (void)std::system(mode_cmd.c_str());
             } else {
                 std::cerr << "[session] Xorg dummy failed to start (see " << xorg_log
                           << "), falling back to Xvfb\n";
