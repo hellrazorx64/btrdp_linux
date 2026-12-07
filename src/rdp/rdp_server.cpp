@@ -84,25 +84,47 @@ inline PeerSession* get_session(rdpContext* ctx) {
 
 void apply_xrandr_monitors(const std::string& display, const std::vector<MonitorSurface>& surfaces) {
     if (display.empty() || surfaces.size() <= 1) return;
+
+    // Discover the active Xorg output name (e.g. DUMMY0 / default) so RDP-0 claims it
+    // and replaces the single giant auto-monitor in XRandR 1.5.
+    std::string out_name = "none";
+    {
+        std::string q = "DISPLAY=" + display + " xrandr 2>/dev/null | awk '/ connected/{print $1; exit}'";
+        FILE* p = popen(q.c_str(), "r");
+        if (p) {
+            char buf[128]{};
+            if (std::fgets(buf, sizeof(buf), p)) {
+                out_name = buf;
+                while (!out_name.empty() && (out_name.back() == '\n' || out_name.back() == '\r')) {
+                    out_name.pop_back();
+                }
+            }
+            pclose(p);
+        }
+        if (out_name.empty()) out_name = "none";
+    }
+
     for (size_t i = 0; i < surfaces.size(); ++i) {
         const auto& ms = surfaces[i];
         int32_t w_mm = std::max(1, ms.width * 254 / 960);
         int32_t h_mm = std::max(1, ms.height * 254 / 960);
         std::string name = "RDP-" + std::to_string(i);
+        std::string output_arg = (i == 0) ? out_name : "none";
         std::string cmd = "DISPLAY=" + display + " xrandr --delmonitor " + name +
                           " >/dev/null 2>&1; DISPLAY=" + display +
                           " xrandr --setmonitor " + name + " " +
                           std::to_string(ms.width) + "/" + std::to_string(w_mm) + "x" +
                           std::to_string(ms.height) + "/" + std::to_string(h_mm) + "+" +
                           std::to_string(ms.x) + "+" + std::to_string(ms.y) +
-                          " none";
+                          " " + output_arg;
         int rc = std::system(cmd.c_str());
         if (rc != 0) {
             std::cerr << "[xrandr] Failed to set monitor " << name << " (rc=" << rc << ")\n";
         }
     }
     std::cout << "[xrandr] Configured " << surfaces.size()
-              << " logical XRandR 1.5 monitors on " << display << "\n";
+              << " logical XRandR 1.5 monitors on " << display
+              << " (claimed output: " << out_name << ")\n";
 }
 
 UINT on_disp_monitor_layout(
