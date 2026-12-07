@@ -365,9 +365,18 @@ UINT on_rdpgfx_caps_advertise(
         session->surfaces.push_back(std::move(ms));
     }
 
+    int32_t gfx_w = 0;
+    int32_t gfx_h = 0;
+    for (const auto& ms : session->surfaces) {
+        gfx_w = std::max(gfx_w, ms.x + ms.width);
+        gfx_h = std::max(gfx_h, ms.y + ms.height);
+    }
+    if (gfx_w <= 0) gfx_w = session->capture.width();
+    if (gfx_h <= 0) gfx_h = session->capture.height();
+
     RDPGFX_RESET_GRAPHICS_PDU reset{};
-    reset.width = static_cast<UINT32>(session->capture.width());
-    reset.height = static_cast<UINT32>(session->capture.height());
+    reset.width = static_cast<UINT32>(gfx_w);
+    reset.height = static_cast<UINT32>(gfx_h);
     reset.monitorCount = static_cast<UINT32>(monitors.size());
     reset.monitorDefArray = monitors.data();
     status = context->ResetGraphics(context, &reset);
