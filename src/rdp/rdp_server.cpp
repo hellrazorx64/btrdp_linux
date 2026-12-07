@@ -547,19 +547,31 @@ void render_loop(PeerSession* session) {
                 session->inflight_frames[frame_id] = now;
             }
 
+            // Only send uncompressed 4:4:4 tiles for tiny dirty updates (<4% of monitor,
+            // e.g. typing/cursor/tooltips). Larger updates (opening windows, scrolling,
+            // motion, and settle passes) always use H.264 AVC420 so we never flood TCP
+            // with multi-megabyte raw bitmaps.
+            int64_t mon_dirty_area = 0;
+            for (const auto& r : local_rects) mon_dirty_area += r.area();
+            double mon_dirty_ratio = static_cast<double>(mon_dirty_area) /
+                                     std::max<int64_t>(1, static_cast<int64_t>(ms.width) * ms.height);
+
             const bool use_avc420 =
                 ms.h264_ready &&
                 session->avc420_supported &&
-                !decision.trigger_reconstruction &&
-                (decision.mode == StreamMode::STREAMING_FLUID || frame.full_frame);
+                (frame.full_frame ||
+                 decision.trigger_reconstruction ||
+                 decision.mode == StreamMode::STREAMING_FLUID ||
+                 mon_dirty_ratio >= 0.04);
 
             if (use_avc420) {
                 const uint8_t* mon_ptr = frame.bgra_data +
                                          static_cast<size_t>(ms.y) * frame.stride +
                                          static_cast<size_t>(ms.x) * 4;
+                int32_t qp = decision.trigger_reconstruction ? 14 : decision.target_qp;
                 if (ms.h264->encode_bgra(
-                        mon_ptr, frame.stride, decision.target_qp,
-                        decision.force_keyframe || frame.full_frame,
+                        mon_ptr, frame.stride, qp,
+                        decision.force_keyframe || frame.full_frame || decision.trigger_reconstruction,
                         encoded)) {
                     send_avc420_frame(session, ms, encoded, frame_id);
                 }
