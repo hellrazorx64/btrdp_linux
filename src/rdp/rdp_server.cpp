@@ -53,6 +53,7 @@ struct PeerSession {
     std::atomic<bool> activated{false};
     std::atomic<bool> active{false};
     std::atomic<bool> gfx_ready{false};
+    std::atomic<bool> h264_ready{false};
     std::atomic<bool> avc420_supported{false};
     std::thread render_thread;
 
@@ -445,6 +446,7 @@ void render_loop(PeerSession* session) {
         }
 
         const bool use_avc420 =
+            session->h264_ready &&
             session->avc420_supported &&
             !decision.trigger_reconstruction &&
             (decision.mode == StreamMode::STREAMING_FLUID || frame.full_frame);
@@ -521,14 +523,16 @@ BOOL on_peer_post_connect(freerdp_peer* client) {
     if (!session->capture.init(session->config.display)) {
         return FALSE;
     }
-    if (!session->h264.init(
+    if (session->h264.init(
             session->capture.width(),
             session->capture.height(),
             session->config.max_fps)) {
+        session->h264_ready = true;
+    } else {
         std::cerr << "[h264] Resolution " << session->capture.width() << "x"
                   << session->capture.height()
                   << " exceeds H.264 limit; falling back to 4:4:4 tile mode\n";
-        session->avc420_supported = false;
+        session->h264_ready = false;
     }
 
     freerdp_settings_set_uint32(settings, FreeRDP_DesktopWidth, static_cast<UINT32>(session->capture.width()));

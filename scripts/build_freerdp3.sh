@@ -44,6 +44,8 @@ cmake -S "$SRC_DIR" -B "$BUILD_DIR" -G Ninja \
     -DWITH_X11=OFF \
     -DWITH_PKCS11=OFF \
     -DWITH_KRB5=OFF \
+    -DWITH_INTERNAL_MD4=ON \
+    -DWITH_INTERNAL_RC4=ON \
     -DWITH_SWSCALE=ON
 
 cmake --build "$BUILD_DIR" -j"$(nproc)"
