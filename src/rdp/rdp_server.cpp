@@ -82,6 +82,26 @@ inline PeerSession* get_session(rdpContext* ctx) {
     return reinterpret_cast<LinuxRdpContext*>(ctx)->session;
 }
 
+void apply_xrandr_monitors(const std::string& display, const std::vector<MonitorSurface>& surfaces) {
+    if (display.empty() || surfaces.size() <= 1) return;
+    for (size_t i = 0; i < surfaces.size(); ++i) {
+        const auto& ms = surfaces[i];
+        int32_t w_mm = std::max(1, ms.width * 254 / 960);
+        int32_t h_mm = std::max(1, ms.height * 254 / 960);
+        std::string name = "RDP-" + std::to_string(i);
+        std::string cmd = "DISPLAY=" + display + " xrandr --delmonitor " + name +
+                          " >/dev/null 2>&1; DISPLAY=" + display +
+                          " xrandr --setmonitor " + name + " " +
+                          std::to_string(ms.width) + "/" + std::to_string(w_mm) + "x" +
+                          std::to_string(ms.height) + "/" + std::to_string(h_mm) + "+" +
+                          std::to_string(ms.x) + "+" + std::to_string(ms.y) +
+                          (i == 0 ? " screen" : " none") + " >/dev/null 2>&1";
+        (void)std::system(cmd.c_str());
+    }
+    std::cout << "[xrandr] Configured " << surfaces.size()
+              << " logical XRandR 1.5 monitors on " << display << "\n";
+}
+
 UINT on_disp_monitor_layout(
     DispServerContext* context,
     const DISPLAY_CONTROL_MONITOR_LAYOUT_PDU* pdu) {
@@ -183,6 +203,7 @@ UINT on_disp_monitor_layout(
         session->rdpgfx->MapSurfaceToOutput(session->rdpgfx, &map_out);
     }
 
+    apply_xrandr_monitors(session->config.display, session->surfaces);
     session->gfx_ready = true;
     return CHANNEL_RC_OK;
 }
@@ -330,6 +351,7 @@ UINT on_rdpgfx_caps_advertise(
         }
     }
 
+    apply_xrandr_monitors(session->config.display, session->surfaces);
     session->gfx_ready = true;
     std::cout << "[rdpgfx] " << session->surfaces.size() << " monitor surface(s) ready (total "
               << session->capture.width() << "x" << session->capture.height()
