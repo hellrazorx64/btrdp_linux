@@ -22,6 +22,7 @@ std::string utf16le_to_utf8(const uint8_t* data, size_t bytes) {
     for (size_t i = 0; i + 1 < bytes; i += 2) {
         uint16_t ch = static_cast<uint16_t>(data[i]) | (static_cast<uint16_t>(data[i + 1]) << 8);
         if (ch == 0) break;
+        if (ch == '\r') continue; // Normalize Windows CRLF -> Unix LF for clean terminal pastes
         if (ch < 0x80) {
             out.push_back(static_cast<char>(ch));
         } else if (ch < 0x800) {
@@ -97,8 +98,8 @@ bool ClipboardChannel::start(HANDLE vcm, rdpContext* rdp_ctx, const std::string&
     ctx_->rdpcontext = rdp_ctx;
     ctx_->custom = this;
     ctx_->useLongFormatNames = TRUE;
-    ctx_->streamFileClipEnabled = TRUE;
-    ctx_->fileClipNoFilePaths = TRUE;
+    ctx_->streamFileClipEnabled = FALSE;
+    ctx_->fileClipNoFilePaths = FALSE;
     ctx_->ClientCapabilities = on_client_caps;
     ctx_->ClientFormatList = on_client_format_list;
     ctx_->ClientFormatDataRequest = on_client_format_data_request;
@@ -118,9 +119,7 @@ bool ClipboardChannel::start(HANDLE vcm, rdpContext* rdp_ctx, const std::string&
     gen.capabilitySetType = CB_CAPSTYPE_GENERAL;
     gen.capabilitySetLength = 12;
     gen.version = CB_CAPS_VERSION_2;
-    gen.generalFlags = CB_USE_LONG_FORMAT_NAMES |
-                       CB_STREAM_FILECLIP_ENABLED |
-                       CB_FILECLIP_NO_FILE_PATHS;
+    gen.generalFlags = CB_USE_LONG_FORMAT_NAMES;
     caps.cCapabilitiesSets = 1;
     caps.capabilitySets = reinterpret_cast<CLIPRDR_CAPABILITY_SET*>(&gen);
     ctx_->ServerCapabilities(ctx_, &caps);
@@ -131,7 +130,7 @@ bool ClipboardChannel::start(HANDLE vcm, rdpContext* rdp_ctx, const std::string&
 
     running_ = true;
     watch_thread_ = std::thread(&ClipboardChannel::watch_x11_clipboard, this);
-    std::cout << "[cliprdr] Clipboard channel started (text + file copy/paste enabled)\n";
+    std::cout << "[cliprdr] Clipboard channel started (text copy/paste)\n";
     return true;
 }
 
