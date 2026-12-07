@@ -483,9 +483,26 @@ BOOL on_peer_post_connect(freerdp_peer* client) {
         std::cout << "[auth] Authenticated user: " << username << "\n";
     }
 
-    // Match the exact fullscreen / multi-monitor resolution requested by Windows mstsc.exe.
+    // Match the exact fullscreen / multi-monitor bounding box requested by Windows mstsc.exe.
     int32_t req_w = static_cast<int32_t>(freerdp_settings_get_uint32(settings, FreeRDP_DesktopWidth));
     int32_t req_h = static_cast<int32_t>(freerdp_settings_get_uint32(settings, FreeRDP_DesktopHeight));
+    UINT32 mon_count = freerdp_settings_get_uint32(settings, FreeRDP_MonitorCount);
+    const auto* client_mons = static_cast<const rdpMonitor*>(
+        freerdp_settings_get_pointer(settings, FreeRDP_MonitorDefArray));
+    if (mon_count > 0 && mon_count <= 16 && client_mons) {
+        int32_t min_x = client_mons[0].x;
+        int32_t min_y = client_mons[0].y;
+        int32_t max_x = client_mons[0].x + client_mons[0].width;
+        int32_t max_y = client_mons[0].y + client_mons[0].height;
+        for (UINT32 i = 1; i < mon_count; ++i) {
+            min_x = std::min(min_x, client_mons[i].x);
+            min_y = std::min(min_y, client_mons[i].y);
+            max_x = std::max(max_x, client_mons[i].x + client_mons[i].width);
+            max_y = std::max(max_y, client_mons[i].y + client_mons[i].height);
+        }
+        req_w = max_x - min_x;
+        req_h = max_y - min_y;
+    }
     if (req_w < 320) req_w = session->config.initial_width;
     if (req_h < 200) req_h = session->config.initial_height;
     req_w &= ~1;
