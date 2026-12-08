@@ -4,13 +4,40 @@
 #include <csignal>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
+#include <grp.h>
 #include <iostream>
+#include <pwd.h>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
 
 namespace linuxrdp {
+
+namespace {
+
+void drop_privileges_if_root(const std::string& username, std::string& out_home) {
+    if (geteuid() != 0 || username.empty()) {
+        const char* h = std::getenv("HOME");
+        if (h) out_home = h;
+        return;
+    }
+    struct passwd* pw = getpwnam(username.c_str());
+    if (!pw) {
+        return;
+    }
+    out_home = pw->pw_dir ? pw->pw_dir : "/tmp";
+    (void)initgroups(pw->pw_name, pw->pw_gid);
+    (void)setgid(pw->pw_gid);
+    (void)setuid(pw->pw_uid);
+    setenv("USER", pw->pw_name, 1);
+    setenv("LOGNAME", pw->pw_name, 1);
+    setenv("HOME", out_home.c_str(), 1);
+    if (chdir(out_home.c_str()) != 0) {
+        (void)chdir("/tmp");
+    }
+}
+
+} // namespace
 
 SessionLauncher::~SessionLauncher() {
     shutdown();
@@ -44,17 +71,27 @@ std::string SessionLauncher::ensure_session(
     const std::string& requested_display,
     const std::string& session_cmd,
     int32_t width,
-    int32_t height) {
+    int32_t height,
+    const std::string& username) {
+
+    std::lock_guard<std::mutex> lock(mutex_);
 
     // If caller explicitly specified an existing display (e.g. ":10"), attach to it.
     if (!requested_display.empty() && requested_display != "auto") {
-        active_display_ = requested_display;
-        return active_display_;
+        return requested_display;
     }
 
-    // Reuse already-running managed session on reconnect.
-    if (xvfb_pid_ > 0 && kill(xvfb_pid_, 0) == 0 && !active_display_.empty()) {
-        return active_display_;
+    std::string key = username.empty() ? "_default" : username;
+
+    // Reuse already-running managed session for this specific user on reconnect.
+    auto it = sessions_.find(key);
+    if (it != sessions_.end()) {
+        if (it->second.x_pid > 0 && kill(it->second.x_pid, 0) == 0 && !it->second.display.empty()) {
+            std::cout << "[session] Reattaching user '" << key
+                      << "' to existing session " << it->second.display << "\n";
+            return it->second.display;
+        }
+        sessions_.erase(it);
     }
 
     int d = find_free_display();
@@ -65,21 +102,23 @@ std::string SessionLauncher::ensure_session(
 
     std::string dpy = ":" + std::to_string(d);
     std::string geom = std::to_string(width) + "x" + std::to_string(height) + "x24";
+    std::string xorg_log = "/tmp/linuxrdp-xorg-" + std::to_string(d) + ".log";
 
-    // Prefer Xorg + dummy driver (using /etc/X11/xorg-linuxrdp.conf so non-root Xorg allows it);
-    // automatically fall back to Xvfb if Xorg fails to start.
     bool use_xorg_dummy =
         std::filesystem::exists("/usr/lib/xorg/modules/drivers/dummy_drv.so") &&
         std::filesystem::exists("/etc/X11/xorg-linuxrdp.conf") &&
         std::filesystem::exists("/usr/lib/xorg/Xorg");
 
-    std::string xorg_log = "/tmp/linuxrdp-xorg-" + std::to_string(d) + ".log";
+    ManagedSession ms{};
+    ms.display = dpy;
     bool x_started = false;
 
     if (use_xorg_dummy) {
         pid_t pid = fork();
         if (pid == 0) {
             setsid();
+            std::string dummy_home;
+            drop_privileges_if_root(username, dummy_home);
             execl("/usr/lib/xorg/Xorg", "Xorg", dpy.c_str(),
                   "-config", "xorg-linuxrdp.conf",
                   "-logfile", xorg_log.c_str(),
@@ -89,10 +128,9 @@ std::string SessionLauncher::ensure_session(
             _exit(127);
         }
         if (pid > 0) {
-            xvfb_pid_ = pid;
+            ms.x_pid = pid;
             if (wait_for_x11_socket(d, 3000)) {
                 x_started = true;
-                // Add and activate an exact WxH mode on Xorg's dummy output so all monitors fit.
                 std::string mode_cmd =
                     "DISPLAY=" + dpy + " sh -c '"
                     "OUT=$(xrandr | awk \"/ connected/{print \\$1; exit}\"); "
@@ -105,9 +143,9 @@ std::string SessionLauncher::ensure_session(
             } else {
                 std::cerr << "[session] Xorg dummy failed to start (see " << xorg_log
                           << "), falling back to Xvfb\n";
-                kill(xvfb_pid_, SIGTERM);
-                waitpid(xvfb_pid_, nullptr, 0);
-                xvfb_pid_ = -1;
+                kill(ms.x_pid, SIGTERM);
+                waitpid(ms.x_pid, nullptr, 0);
+                ms.x_pid = -1;
             }
         }
     }
@@ -116,6 +154,8 @@ std::string SessionLauncher::ensure_session(
         pid_t pid = fork();
         if (pid == 0) {
             setsid();
+            std::string dummy_home;
+            drop_privileges_if_root(username, dummy_home);
             execlp("Xvfb", "Xvfb", dpy.c_str(),
                    "-screen", "0", geom.c_str(),
                    "+extension", "RANDR",
@@ -129,29 +169,31 @@ std::string SessionLauncher::ensure_session(
             std::cerr << "[session] Failed to fork Xvfb\n";
             return {};
         }
-        xvfb_pid_ = pid;
+        ms.x_pid = pid;
 
         if (!wait_for_x11_socket(d, 4000)) {
             std::cerr << "[session] Timed out waiting for Xvfb on " << dpy << "\n";
-            shutdown();
+            kill(ms.x_pid, SIGTERM);
+            waitpid(ms.x_pid, nullptr, 0);
             return {};
-        }
-    }
-
-    // Determine desktop-agnostic session command.
-    std::string cmd = session_cmd;
-    if (cmd.empty() || cmd == "auto") {
-        const char* home = std::getenv("HOME");
-        if (home && std::filesystem::exists(std::string(home) + "/.xsession")) {
-            cmd = std::string(home) + "/.xsession";
-        } else {
-            cmd = "/etc/X11/Xsession";
         }
     }
 
     pid_t spid = fork();
     if (spid == 0) {
         setsid();
+        std::string user_home;
+        drop_privileges_if_root(username, user_home);
+
+        std::string cmd = session_cmd;
+        if (cmd.empty() || cmd == "auto") {
+            if (!user_home.empty() && std::filesystem::exists(user_home + "/.xsession")) {
+                cmd = user_home + "/.xsession";
+            } else {
+                cmd = "/etc/X11/Xsession";
+            }
+        }
+
         setenv("DISPLAY", dpy.c_str(), 1);
         setenv("XDG_SESSION_TYPE", "x11", 1);
         if (std::filesystem::exists("/usr/bin/dbus-run-session")) {
@@ -160,26 +202,27 @@ std::string SessionLauncher::ensure_session(
         execlp("/bin/sh", "/bin/sh", "-c", cmd.c_str(), nullptr);
         _exit(127);
     }
-    session_pid_ = spid;
-    active_display_ = dpy;
+    ms.session_pid = spid;
+    sessions_[key] = ms;
 
-    std::cout << "[session] Started managed X11 session on " << dpy
-              << " (" << geom << ") using: " << cmd << "\n";
-    return active_display_;
+    std::cout << "[session] Started isolated X11 session for user '" << key
+              << "' on " << dpy << " (" << geom << ")\n";
+    return dpy;
 }
 
 void SessionLauncher::shutdown() {
-    if (session_pid_ > 0) {
-        kill(-session_pid_, SIGTERM);
-        waitpid(session_pid_, nullptr, WNOHANG);
-        session_pid_ = -1;
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto& [key, ms] : sessions_) {
+        if (ms.session_pid > 0) {
+            kill(-ms.session_pid, SIGTERM);
+            waitpid(ms.session_pid, nullptr, WNOHANG);
+        }
+        if (ms.x_pid > 0) {
+            kill(ms.x_pid, SIGTERM);
+            waitpid(ms.x_pid, nullptr, WNOHANG);
+        }
     }
-    if (xvfb_pid_ > 0) {
-        kill(xvfb_pid_, SIGTERM);
-        waitpid(xvfb_pid_, nullptr, WNOHANG);
-        xvfb_pid_ = -1;
-    }
-    active_display_.clear();
+    sessions_.clear();
 }
 
 } // namespace linuxrdp

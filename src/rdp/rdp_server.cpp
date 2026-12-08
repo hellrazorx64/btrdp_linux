@@ -741,8 +741,10 @@ BOOL on_peer_post_connect(freerdp_peer* client) {
     req_h &= ~1;
 
     if (session->launcher) {
+        const char* user_cstr = freerdp_settings_get_string(settings, FreeRDP_Username);
+        std::string username = user_cstr ? user_cstr : "";
         std::string dpy = session->launcher->ensure_session(
-            session->config.display, session->config.session_cmd, req_w, req_h);
+            session->config.display, session->config.session_cmd, req_w, req_h, username);
         if (dpy.empty()) {
             std::cerr << "[rdp] Failed to start or attach X11 session\n";
             return FALSE;
