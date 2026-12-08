@@ -32,7 +32,7 @@ case "$cmd" in
             echo "Error: winpr-hash not found. Re-run ./install.sh."
             exit 1
         fi
-        NTLM_HASH="$("$HASH_BIN" -u "$USERNAME" -p "$PASSWORD" -f sam | tail -n 1)"
+        NTLM_HASH="$(LD_LIBRARY_PATH="/usr/local/lib/linuxrdp:${LD_LIBRARY_PATH:-}" "$HASH_BIN" -u "$USERNAME" -p "$PASSWORD" -f sam | tail -n 1)"
         sudo mkdir -p "$(dirname "$SAM_FILE")"
         if [[ -f "$SAM_FILE" ]]; then
             sudo grep -v "^${USERNAME}:" "$SAM_FILE" | sudo tee "${SAM_FILE}.tmp" >/dev/null || true
