@@ -103,7 +103,7 @@ def verify(_event=None):
     code = entry.get().strip()
     if not code:
         return
-    res = ctl_send(f"2FA_VERIFY {code} {idx}")
+    res = ctl_send(f"2FA_VERIFY {code} {idx}").strip()
     if res.startswith("OK"):
         if trust_var.get():
             try:
@@ -113,7 +113,15 @@ def verify(_event=None):
         root.destroy()
         sys.exit(0)
     entry.delete(0, tk.END)
-    status_var.set("Invalid 2FA code. Please try again.")
+    if res.startswith("ERR locked"):
+        parts = res.split()
+        rem = parts[2] if len(parts) >= 3 else "300"
+        status_var.set(f"Too many failed attempts — locked for {rem}s. Disconnecting...")
+        root.after(1500, lambda: (root.destroy(), sys.exit(1)))
+    else:
+        parts = res.split()
+        left = f" ({parts[2]} attempt(s) left)" if len(parts) >= 3 else ""
+        status_var.set(f"Invalid 2FA code{left}. Please try again.")
 
 def switch_method():
     global idx

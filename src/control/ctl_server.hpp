@@ -19,6 +19,10 @@ public:
     bool start(const std::string& socket_path = "/run/linuxrdp/ctl.sock");
     void stop();
 
+    // Tracks the latest remote IP for a user so 2FA audit entries include their IP.
+    static void set_user_ip(const std::string& user, const std::string& ip);
+    static std::string get_user_ip(const std::string& user);
+
 private:
     void accept_loop();
     std::string handle_command(const std::string& caller_user, bool is_root, const std::string& line);
@@ -30,6 +34,8 @@ private:
     std::thread thread_;
     std::mutex trust_mutex_;
     std::unordered_map<std::string, std::time_t> trusted_until_;
+    std::unordered_map<std::string, int> failed_2fa_count_;
+    std::unordered_map<std::string, std::time_t> locked_until_;
 };
 
 } // namespace linuxrdp

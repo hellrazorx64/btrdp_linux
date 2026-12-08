@@ -1,6 +1,7 @@
 #include "control/ctl_server.hpp"
 
 #include "auth/two_factor.hpp"
+#include "common/audit_log.hpp"
 
 #include <cstring>
 #include <filesystem>
@@ -15,6 +16,23 @@
 #include <vector>
 
 namespace linuxrdp {
+
+namespace {
+std::mutex g_ip_mutex;
+std::unordered_map<std::string, std::string> g_user_ips;
+} // namespace
+
+void ControlServer::set_user_ip(const std::string& user, const std::string& ip) {
+    if (user.empty()) return;
+    std::lock_guard<std::mutex> lock(g_ip_mutex);
+    g_user_ips[user] = ip;
+}
+
+std::string ControlServer::get_user_ip(const std::string& user) {
+    std::lock_guard<std::mutex> lock(g_ip_mutex);
+    auto it = g_user_ips.find(user);
+    return (it != g_user_ips.end()) ? it->second : "-";
+}
 
 ControlServer::ControlServer(std::string sam_file) : sam_file_(std::move(sam_file)) {}
 
@@ -233,8 +251,43 @@ std::string ControlServer::handle_command(
         std::string code;
         int idx = -1;
         iss >> code >> idx;
+        std::string ip = get_user_ip(caller_user);
+        std::time_t now = std::time(nullptr);
+
+        {
+            std::lock_guard<std::mutex> lock(trust_mutex_);
+            auto lit = locked_until_.find(caller_user);
+            if (lit != locked_until_.end() && now < lit->second) {
+                long rem = static_cast<long>(lit->second - now);
+                audit_log("2FA_LOCKED_ATTEMPT", ip, caller_user, "remaining_sec=" + std::to_string(rem));
+                return "ERR locked " + std::to_string(rem);
+            }
+        }
+
         auto cfg = load_user_2fa(caller_user);
-        return verify_user_2fa(cfg, code, idx) ? "OK" : "ERR invalid";
+        if (verify_user_2fa(cfg, code, idx)) {
+            {
+                std::lock_guard<std::mutex> lock(trust_mutex_);
+                failed_2fa_count_.erase(caller_user);
+                locked_until_.erase(caller_user);
+            }
+            audit_log("2FA_OK", ip, caller_user);
+            return "OK";
+        }
+
+        int fails = 0;
+        {
+            std::lock_guard<std::mutex> lock(trust_mutex_);
+            fails = ++failed_2fa_count_[caller_user];
+            if (fails >= 3) {
+                locked_until_[caller_user] = now + 300; // 5-minute penalty
+                failed_2fa_count_[caller_user] = 0;
+                audit_log("2FA_LOCKOUT", ip, caller_user, "attempts=3/3 penalty_sec=300");
+                return "ERR locked 300";
+            }
+        }
+        audit_log("2FA_FAIL", ip, caller_user, "attempts=" + std::to_string(fails) + "/3");
+        return "ERR invalid " + std::to_string(3 - fails);
     }
 
     if (cmd == "2FA_TRUST") {

@@ -5,6 +5,8 @@
 #include "capture/x11_capture.hpp"
 #include "channels/audio.hpp"
 #include "channels/clipboard.hpp"
+#include "common/audit_log.hpp"
+#include "control/ctl_server.hpp"
 #include "encoder/h264_encoder.hpp"
 #include "pipeline/activity_classifier.hpp"
 
@@ -779,14 +781,20 @@ BOOL on_peer_post_connect(freerdp_peer* client) {
     auto* session = get_session(client->context);
     rdpSettings* settings = client->context->settings;
 
+    std::string client_ip = client->hostname ? client->hostname : "-";
     bool enable_nla = !session->config.nla_sam_file.empty() &&
                       std::filesystem::exists(session->config.nla_sam_file);
     if (enable_nla) {
         const char* user = freerdp_settings_get_string(settings, FreeRDP_Username);
         if (!user || user[0] == '\0') {
             std::cerr << "[auth] Rejected unauthenticated connection (NLA required)\n";
+            audit_log("AUTH_FAIL", client_ip, "-", "reason=empty_username");
             return FALSE;
         }
+        ControlServer::set_user_ip(user, client_ip);
+        audit_log("AUTH_OK", client_ip, user, "method=nla");
+    } else {
+        audit_log("CONNECT_OK", client_ip, "-", "method=tls");
     }
 
     // Match the exact fullscreen / multi-monitor bounding box requested by Windows mstsc.exe.

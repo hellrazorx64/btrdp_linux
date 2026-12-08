@@ -33,6 +33,7 @@ Usage:
   btrdp status                      Show linuxrdp service status
   btrdp restart                     Restart linuxrdp service (requires sudo)
   btrdp logs [lines]                Show recent linuxrdp logs (default: 30)
+  btrdp audit [lines]               Show /var/log/linuxrdp/audit.log (default: 30)
 EOF
 }
 
@@ -149,6 +150,11 @@ case "$cmd" in
     logs)
         LINES="${1:-30}"
         sudo journalctl -u linuxrdp -n "$LINES" --no-pager
+        ;;
+
+    audit)
+        LINES="${1:-30}"
+        sudo tail -n "$LINES" /var/log/linuxrdp/audit.log 2>/dev/null || echo "(no audit log entries yet)"
         ;;
 
     *)

@@ -26,6 +26,7 @@ add_executable(linuxrdp
     src/auth/pam_auth.cpp
     src/auth/two_factor.cpp
     src/control/ctl_server.cpp
+    src/common/audit_log.cpp
     src/common/config.cpp
     src/session/session_launcher.cpp
     src/capture/x11_capture.cpp
