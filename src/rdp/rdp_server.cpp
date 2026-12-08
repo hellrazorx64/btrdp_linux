@@ -8,6 +8,7 @@
 #include "pipeline/activity_classifier.hpp"
 
 #include <X11/extensions/XTest.h>
+#include <X11/extensions/Xfixes.h>
 #include <X11/keysym.h>
 #include <freerdp/channels/channels.h>
 #include <freerdp/channels/wtsvc.h>
@@ -69,6 +70,7 @@ struct PeerSession {
     std::thread render_thread;
 
     uint32_t next_frame_id = 1;
+    unsigned long last_cursor_serial = 0;
     std::mutex gfx_mutex;
     std::mutex ack_mutex;
     std::unordered_map<uint32_t, std::chrono::steady_clock::time_point> inflight_frames;
@@ -591,6 +593,63 @@ const char* mode_name(StreamMode m) {
     return "UNKNOWN";
 }
 
+void update_cursor_shape(PeerSession* session) {
+    Display* dpy = session->capture.display();
+    if (!dpy || !session->peer || !session->peer->context ||
+        !session->peer->context->update || !session->peer->context->update->pointer ||
+        !session->peer->context->update->pointer->PointerNew) {
+        return;
+    }
+
+    XFixesCursorImage* img = XFixesGetCursorImage(dpy);
+    if (!img) return;
+
+    if (img->cursor_serial == session->last_cursor_serial ||
+        img->width == 0 || img->height == 0 ||
+        img->width > 96 || img->height > 96) {
+        XFree(img);
+        return;
+    }
+    session->last_cursor_serial = img->cursor_serial;
+
+    const uint16_t w = img->width;
+    const uint16_t h = img->height;
+    std::vector<uint8_t> xor_mask(static_cast<size_t>(w) * h * 4, 0);
+    const size_t and_stride = ((w + 7) / 8 + 1) & ~1u;
+    std::vector<uint8_t> and_mask(and_stride * h, 0);
+
+    // RDP 32-bit color pointers are bottom-up BGRA.
+    for (uint16_t y = 0; y < h; ++y) {
+        uint16_t dst_y = static_cast<uint16_t>(h - 1 - y);
+        for (uint16_t x = 0; x < w; ++x) {
+            uint32_t px = static_cast<uint32_t>(img->pixels[static_cast<size_t>(y) * w + x]);
+            size_t dst_off = (static_cast<size_t>(dst_y) * w + x) * 4;
+            xor_mask[dst_off + 0] = static_cast<uint8_t>(px & 0xFF);
+            xor_mask[dst_off + 1] = static_cast<uint8_t>((px >> 8) & 0xFF);
+            xor_mask[dst_off + 2] = static_cast<uint8_t>((px >> 16) & 0xFF);
+            xor_mask[dst_off + 3] = static_cast<uint8_t>((px >> 24) & 0xFF);
+        }
+    }
+
+    POINTER_NEW_UPDATE ptr{};
+    ptr.xorBpp = 32;
+    ptr.colorPtrAttr.cacheIndex = 0;
+    ptr.colorPtrAttr.xPos = std::min<uint16_t>(img->xhot, static_cast<uint16_t>(w - 1));
+    ptr.colorPtrAttr.yPos = std::min<uint16_t>(img->yhot, static_cast<uint16_t>(h - 1));
+    ptr.colorPtrAttr.width = w;
+    ptr.colorPtrAttr.height = h;
+    ptr.colorPtrAttr.lengthAndMask = static_cast<UINT32>(and_mask.size());
+    ptr.colorPtrAttr.lengthXorMask = static_cast<UINT32>(xor_mask.size());
+    ptr.colorPtrAttr.andMaskData = and_mask.data();
+    ptr.colorPtrAttr.xorMaskData = xor_mask.data();
+
+    {
+        std::lock_guard<std::mutex> lock(session->gfx_mutex);
+        session->peer->context->update->pointer->PointerNew(session->peer->context, &ptr);
+    }
+    XFree(img);
+}
+
 void render_loop(PeerSession* session) {
     CapturedFrame frame{};
     EncodedH264Frame encoded{};
@@ -600,8 +659,14 @@ void render_loop(PeerSession* session) {
     }
     if (!session->active) return;
 
+    auto last_cursor_check = std::chrono::steady_clock::now();
     while (session->active) {
         auto now = std::chrono::steady_clock::now();
+
+        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_cursor_check).count() >= 50) {
+            last_cursor_check = now;
+            update_cursor_shape(session);
+        }
 
         // Backpressure: don't flood mstsc.exe if >= 4 frames are still unacknowledged
         // (with a 500ms staleness timeout so we never stall).
