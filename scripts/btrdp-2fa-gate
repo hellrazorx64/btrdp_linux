@@ -23,6 +23,8 @@ def ctl_send(msg: str) -> str:
     return out.decode(errors="replace")
 
 try:
+    if ctl_send("2FA_IS_TRUSTED").startswith("OK"):
+        sys.exit(0)
     list_out = ctl_send("2FA_LIST")
 except Exception:
     sys.exit(0)
@@ -87,12 +89,27 @@ status_var = tk.StringVar(value="Enter 6-digit TOTP or touch your YubiKey, then 
 tk.Label(frame, textvariable=status_var, fg="#b0b8c4", bg="#1c2028",
          font=("Sans", 10)).pack(pady=(0, 14))
 
+trust_var = tk.BooleanVar(value=False)
+tk.Checkbutton(
+    frame,
+    text="Allow this session for 8 hours (password only on reconnect)",
+    variable=trust_var,
+    bg="#1c2028", fg="#d0d7e2", selectcolor="#0f1116",
+    activebackground="#1c2028", activeforeground="#ffffff",
+    font=("Sans", 10)
+).pack(pady=(0, 14))
+
 def verify(_event=None):
     code = entry.get().strip()
     if not code:
         return
     res = ctl_send(f"2FA_VERIFY {code} {idx}")
     if res.startswith("OK"):
+        if trust_var.get():
+            try:
+                ctl_send("2FA_TRUST 28800")
+            except Exception:
+                pass
         root.destroy()
         sys.exit(0)
     entry.delete(0, tk.END)
@@ -127,7 +144,10 @@ def keep_on_top():
     except Exception:
         pass
 
+entry.bind("<Return>", verify)
+entry.bind("<KP_Enter>", verify)
 root.bind("<Return>", verify)
+root.bind("<KP_Enter>", verify)
 root.bind("<Escape>", lambda e: "break")
 root.after(100, lambda: (root.grab_set_global(), keep_on_top()))
 root.mainloop()

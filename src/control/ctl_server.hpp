@@ -1,8 +1,11 @@
 #pragma once
 
 #include <atomic>
+#include <ctime>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 
 namespace linuxrdp {
 
@@ -25,6 +28,8 @@ private:
     int listen_fd_ = -1;
     std::atomic<bool> running_{false};
     std::thread thread_;
+    std::mutex trust_mutex_;
+    std::unordered_map<std::string, std::time_t> trusted_until_;
 };
 
 } // namespace linuxrdp

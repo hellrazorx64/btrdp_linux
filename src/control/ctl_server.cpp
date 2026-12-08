@@ -237,6 +237,25 @@ std::string ControlServer::handle_command(
         return verify_user_2fa(cfg, code, idx) ? "OK" : "ERR invalid";
     }
 
+    if (cmd == "2FA_TRUST") {
+        int seconds = 28800;
+        iss >> seconds;
+        if (seconds < 60) seconds = 60;
+        if (seconds > 86400) seconds = 86400;
+        std::lock_guard<std::mutex> lock(trust_mutex_);
+        trusted_until_[caller_user] = std::time(nullptr) + seconds;
+        return "OK trusted";
+    }
+
+    if (cmd == "2FA_IS_TRUSTED") {
+        std::lock_guard<std::mutex> lock(trust_mutex_);
+        auto it = trusted_until_.find(caller_user);
+        if (it != trusted_until_.end() && std::time(nullptr) < it->second) {
+            return "OK trusted";
+        }
+        return "NO";
+    }
+
     if (cmd == "SET_PASSWORD") {
         std::string sam_line, req_user;
         iss >> sam_line >> req_user;
