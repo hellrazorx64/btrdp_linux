@@ -143,8 +143,28 @@ void apply_xrandr_monitors(const std::string& display, const std::vector<Monitor
         return;
     }
 
-    // Fallback: XRandR 1.5 virtual monitors on a single CRTC output.
+    // Fallback (e.g. 5-8 monitors when dummy driver has 4 CRTCs):
+    // First resize the primary output to the full multi-monitor bounding box,
+    // then create XRandR 1.5 logical monitors for all screens.
     std::string out_name = outputs.empty() ? "none" : outputs[0];
+    if (out_name != "none") {
+        int32_t total_w = 0, total_h = 0;
+        for (const auto& ms : surfaces) {
+            total_w = std::max(total_w, ms.x + ms.width);
+            total_h = std::max(total_h, ms.y + ms.height);
+        }
+        if (total_w > 0 && total_h > 0) {
+            std::string mname = "rdp_all_" + std::to_string(total_w) + "x" + std::to_string(total_h);
+            std::string fb_cmd = "DISPLAY=" + display + " sh -c '"
+                "ML=$(cvt " + std::to_string(total_w) + " " + std::to_string(total_h) +
+                " 60 | awk \"/Modeline/{sub(/^.*Modeline \\\"[^\\\"]+\\\" /,\\\"\\\"); print}\"); "
+                "xrandr --newmode " + mname + " $ML 2>/dev/null || true; "
+                "xrandr --addmode " + out_name + " " + mname + " 2>/dev/null || true; "
+                "xrandr --output " + out_name + " --mode " + mname + " --pos 0x0 2>/dev/null || "
+                "xrandr --fb " + std::to_string(total_w) + "x" + std::to_string(total_h) + " 2>/dev/null || true'";
+            (void)std::system(fb_cmd.c_str());
+        }
+    }
     for (size_t i = 0; i < surfaces.size(); ++i) {
         const auto& ms = surfaces[i];
         int32_t w_mm = std::max(1, ms.width * 254 / 960);
