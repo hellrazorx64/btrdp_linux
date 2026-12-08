@@ -634,8 +634,8 @@ void update_cursor_shape(PeerSession* session) {
     POINTER_NEW_UPDATE ptr{};
     ptr.xorBpp = 32;
     ptr.colorPtrAttr.cacheIndex = 0;
-    ptr.colorPtrAttr.hotSpot.x = std::min<uint16_t>(img->xhot, static_cast<uint16_t>(w - 1));
-    ptr.colorPtrAttr.hotSpot.y = std::min<uint16_t>(img->yhot, static_cast<uint16_t>(h - 1));
+    ptr.colorPtrAttr.hotSpotX = std::min<uint16_t>(img->xhot, static_cast<uint16_t>(w - 1));
+    ptr.colorPtrAttr.hotSpotY = std::min<uint16_t>(img->yhot, static_cast<uint16_t>(h - 1));
     ptr.colorPtrAttr.width = w;
     ptr.colorPtrAttr.height = h;
     ptr.colorPtrAttr.lengthAndMask = static_cast<UINT32>(and_mask.size());
