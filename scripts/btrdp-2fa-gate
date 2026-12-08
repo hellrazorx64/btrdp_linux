@@ -1,61 +1,125 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-CTL_SOCK="/run/linuxrdp/ctl.sock"
+# Fullscreen, unbypassable 2FA lock gate for LinuxRDP.
+# Covers the entire virtual display (hiding all desktop windows) and grabs input
+# until the user passes their primary (or fallback) 2FA challenge via ctl.sock.
+exec python3 - <<'PYEOF'
+import os, socket, sys
 
-ctl_send() {
-    python3 -c "
-import socket, sys
-s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-s.connect('$CTL_SOCK')
-s.sendall((sys.argv[1] + '\n').encode())
-out = b''
-while True:
-    c = s.recv(4096)
-    if not c: break
-    out += c
-sys.stdout.write(out.decode(errors='replace'))
-" "$1"
-}
+CTL_SOCK = "/run/linuxrdp/ctl.sock"
 
-LIST_OUT="$(ctl_send "2FA_LIST" 2>/dev/null || true)"
-if ! echo "$LIST_OUT" | head -n 1 | grep -q "status=enabled"; then
-    exit 0
-fi
+def ctl_send(msg: str) -> str:
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(CTL_SOCK)
+    s.sendall((msg + "\n").encode())
+    out = b""
+    while True:
+        c = s.recv(4096)
+        if not c:
+            break
+        out += c
+    s.close()
+    return out.decode(errors="replace")
 
-# Extract ordered factor descriptions (1. ... [PRIMARY], 2. ...)
-mapfile -t FACTORS < <(echo "$LIST_OUT" | tail -n +2 | grep -E '^[0-9]+\.' || true)
-if [[ ${#FACTORS[@]} -eq 0 ]]; then
-    exit 0
-fi
+try:
+    list_out = ctl_send("2FA_LIST")
+except Exception:
+    sys.exit(0)
 
-IDX=0
-while true; do
-    CURRENT="${FACTORS[$IDX]}"
-    TITLE="LinuxRDP 2FA Verification"
-    PROMPT="Verify to unlock your desktop session:\n\nMethod: $CURRENT\n(Enter 6-digit TOTP or touch your YubiKey)"
-    if [[ ${#FACTORS[@]} -gt 1 ]]; then
-        PROMPT="$PROMPT\n\nClick Cancel to switch to the next fallback 2FA method."
-    fi
+lines = [l.strip() for l in list_out.splitlines() if l.strip()]
+if not lines or "status=enabled" not in lines[0]:
+    sys.exit(0)
 
-    CODE="$(zenity --entry --hide-text --title="$TITLE" --text="$PROMPT" 2>/dev/null || echo "__SWITCH__")"
-    if [[ "$CODE" == "__SWITCH__" ]]; then
-        if [[ ${#FACTORS[@]} -gt 1 ]]; then
-            IDX=$(( (IDX + 1) % ${#FACTORS[@]} ))
-            continue
-        else
-            exit 1
-        fi
-    fi
+factors = [l for l in lines[1:] if l and l[0].isdigit()]
+if not factors:
+    sys.exit(0)
 
-    if [[ -z "$CODE" ]]; then
-        continue
-    fi
+try:
+    import tkinter as tk
+except ImportError:
+    # Fallback to zenity if python3-tk is not installed
+    import subprocess
+    idx = 0
+    while True:
+        p = subprocess.run(
+            ["zenity", "--entry", "--hide-text", "--title=LinuxRDP 2FA",
+             f"--text=Method: {factors[idx]}\nEnter 6-digit TOTP or touch YubiKey:"],
+            capture_output=True, text=True
+        )
+        if p.returncode != 0:
+            if len(factors) > 1:
+                idx = (idx + 1) % len(factors)
+                continue
+            sys.exit(1)
+        code = p.stdout.strip()
+        if code and ctl_send(f"2FA_VERIFY {code} {idx}").startswith("OK"):
+            sys.exit(0)
 
-    RES="$(ctl_send "2FA_VERIFY $CODE $IDX" 2>/dev/null || echo "ERR")"
-    if echo "$RES" | grep -q "^OK"; then
-        exit 0
-    fi
+root = tk.Tk()
+root.title("LinuxRDP 2FA Gate")
+sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+root.geometry(f"{sw}x{sh}+0+0")
+root.configure(bg="#111318")
+root.overrideredirect(True)
+root.attributes("-topmost", True)
+root.lift()
 
-    zenity --error --title="$TITLE" --text="Invalid 2FA code. Please try again." 2>/dev/null || true
-done
+idx = 0
+
+frame = tk.Frame(root, bg="#1c2028", padx=40, pady=36, highlightbackground="#3a4150", highlightthickness=1)
+frame.place(relx=0.5, rely=0.5, anchor="center")
+
+tk.Label(frame, text="LinuxRDP — 2FA Required", fg="#ffffff", bg="#1c2028",
+         font=("Sans", 18, "bold")).pack(pady=(0, 10))
+
+method_var = tk.StringVar(value=f"Method: {factors[idx]}")
+tk.Label(frame, textvariable=method_var, fg="#8ab4f8", bg="#1c2028",
+         font=("Sans", 12)).pack(pady=(0, 14))
+
+entry = tk.Entry(frame, show="*", width=32, font=("Sans", 14),
+                 bg="#0f1116", fg="#ffffff", insertbackground="#ffffff", relief="flat")
+entry.pack(ipady=8, pady=(0, 12))
+entry.focus_force()
+
+status_var = tk.StringVar(value="Enter 6-digit TOTP or touch your YubiKey, then press Enter")
+tk.Label(frame, textvariable=status_var, fg="#b0b8c4", bg="#1c2028",
+         font=("Sans", 10)).pack(pady=(0, 14))
+
+def verify(_event=None):
+    code = entry.get().strip()
+    if not code:
+        return
+    res = ctl_send(f"2FA_VERIFY {code} {idx}")
+    if res.startswith("OK"):
+        root.destroy()
+        sys.exit(0)
+    entry.delete(0, tk.END)
+    status_var.set("Invalid 2FA code. Please try again.")
+
+def switch_method():
+    global idx
+    idx = (idx + 1) % len(factors)
+    method_var.set(f"Method: {factors[idx]}")
+    status_var.set("Switched method — enter code or touch YubiKey")
+    entry.delete(0, tk.END)
+    entry.focus_force()
+
+btn_row = tk.Frame(frame, bg="#1c2028")
+btn_row.pack()
+
+tk.Button(btn_row, text="Unlock", command=verify, bg="#2563eb", fg="#ffffff",
+          activebackground="#1d4ed8", relief="flat", padx=20, pady=6,
+          font=("Sans", 11, "bold")).pack(side="left", padx=6)
+
+if len(factors) > 1:
+    tk.Button(btn_row, text="Switch 2FA Method", command=switch_method,
+              bg="#374151", fg="#ffffff", relief="flat", padx=14, pady=6,
+              font=("Sans", 11)).pack(side="left", padx=6)
+
+root.bind("<Return>", verify)
+root.bind("<Escape>", lambda e: "break")
+root.after(100, lambda: (root.grab_set_global(), entry.focus_force()))
+root.mainloop()
+sys.exit(1)
+PYEOF
