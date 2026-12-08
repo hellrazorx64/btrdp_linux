@@ -1,6 +1,7 @@
 #include "rdp/rdp_server.hpp"
 
 #include "auth/pam_auth.hpp"
+#include "auth/two_factor.hpp"
 #include "capture/x11_capture.hpp"
 #include "channels/audio.hpp"
 #include "channels/clipboard.hpp"
@@ -31,7 +32,10 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <pwd.h>
+#include <sys/wait.h>
 #include <thread>
+#include <unistd.h>
 #include <unordered_map>
 
 namespace linuxrdp {
@@ -68,6 +72,7 @@ struct PeerSession {
     std::atomic<bool> output_suppressed{false};
     std::atomic<bool> gfx_ready{false};
     std::atomic<bool> avc420_supported{false};
+    std::string username;
     std::thread render_thread;
 
     uint32_t next_frame_id = 1;
@@ -811,9 +816,9 @@ BOOL on_peer_post_connect(freerdp_peer* client) {
 
     if (session->launcher) {
         const char* user_cstr = freerdp_settings_get_string(settings, FreeRDP_Username);
-        std::string username = user_cstr ? user_cstr : "";
+        session->username = user_cstr ? user_cstr : "";
         std::string dpy = session->launcher->ensure_session(
-            session->config.display, session->config.session_cmd, req_w, req_h, username);
+            session->config.display, session->config.session_cmd, req_w, req_h, session->username);
         if (dpy.empty()) {
             std::cerr << "[rdp] Failed to start or attach X11 session\n";
             return FALSE;
@@ -855,6 +860,40 @@ BOOL on_peer_activate(freerdp_peer* client) {
         session->clipboard.start(session->vcm, client->context, session->config.display);
         session->audio.start(session->vcm, client->context);
         session->render_thread = std::thread(render_loop, session);
+
+        // Prompt 2FA gate on reconnect as well (not just fresh session start).
+        if (!session->username.empty() && std::filesystem::exists("/usr/local/bin/btrdp-2fa-gate")) {
+            auto tfa = load_user_2fa(session->username);
+            if (tfa.enabled && !tfa.factors.empty()) {
+                std::string user = session->username;
+                std::string dpy = session->config.display;
+                std::thread([session, user, dpy]() {
+                    // Skip if a gate is already running (e.g. fresh session launch).
+                    if (std::system("pgrep -f btrdp-2fa-gate >/dev/null 2>&1") == 0) return;
+                    pid_t pid = fork();
+                    if (pid == 0) {
+                        struct passwd* pw = getpwnam(user.c_str());
+                        if (pw && geteuid() == 0) {
+                            (void)setgid(pw->pw_gid);
+                            (void)setuid(pw->pw_uid);
+                            setenv("USER", pw->pw_name, 1);
+                            setenv("HOME", pw->pw_dir, 1);
+                        }
+                        setenv("DISPLAY", dpy.c_str(), 1);
+                        execl("/usr/local/bin/btrdp-2fa-gate", "btrdp-2fa-gate", nullptr);
+                        _exit(1);
+                    }
+                    if (pid > 0) {
+                        int st = 0;
+                        waitpid(pid, &st, 0);
+                        if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+                            std::cerr << "[2fa] Reconnect 2FA gate failed/cancelled — closing session\n";
+                            session->active = false;
+                        }
+                    }
+                }).detach();
+            }
+        }
     }
     return TRUE;
 }
