@@ -1,4 +1,5 @@
 #include "common/config.hpp"
+#include "control/ctl_server.hpp"
 #include "rdp/rdp_server.hpp"
 #include "session/session_launcher.hpp"
 
@@ -78,6 +79,9 @@ int main(int argc, char** argv) {
         }
     }
 
+    linuxrdp::ControlServer ctl(cfg.nla_sam_file);
+    ctl.start("/run/linuxrdp/ctl.sock");
+
     linuxrdp::SessionLauncher launcher;
     linuxrdp::RdpServer server(cfg, &launcher);
     g_server = &server;
@@ -85,6 +89,7 @@ int main(int argc, char** argv) {
     std::signal(SIGTERM, handle_signal);
 
     bool ok = server.run();
+    ctl.stop();
     launcher.shutdown();
     return ok ? 0 : 1;
 }

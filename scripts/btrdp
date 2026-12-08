@@ -2,16 +2,37 @@
 set -euo pipefail
 
 SAM_FILE="/etc/linuxrdp/sam"
+CTL_SOCK="/run/linuxrdp/ctl.sock"
+
+ctl_send() {
+    python3 -c "
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect('$CTL_SOCK')
+s.sendall((sys.argv[1] + '\n').encode())
+out = b''
+while True:
+    c = s.recv(4096)
+    if not c: break
+    out += c
+sys.stdout.write(out.decode(errors='replace'))
+" "$1"
+}
 
 usage() {
     cat <<EOF
-btrdp - LinuxRDP management CLI
+btrdp - LinuxRDP management CLI (works for non-sudo users on their own account!)
 
 Usage:
-  btrdp set-password [username]   Set or update NLA RDP password (defaults to current user)
-  btrdp status                    Show linuxrdp service status
-  btrdp restart                   Restart linuxrdp service
-  btrdp logs [lines]              Show recent linuxrdp logs (default: 30)
+  btrdp set-password [username]     Set/update NLA RDP password (non-sudo: own account)
+  btrdp 2fa-add                     Interactive 2FA enrollment (TOTP QR code or YubiKey)
+  btrdp 2fa-list                    List enrolled 2FA methods in priority order
+  btrdp 2fa-set <idx1> [idx2 ...]   Set 2FA priority order (e.g. 'btrdp 2fa-set 2 1')
+  btrdp 2fa-disable                 Disable 2FA for your session
+  btrdp 2fa-enable                  Re-enable 2FA for your session
+  btrdp status                      Show linuxrdp service status
+  btrdp restart                     Restart linuxrdp service (requires sudo)
+  btrdp logs [lines]                Show recent linuxrdp logs (default: 30)
 EOF
 }
 
@@ -33,6 +54,17 @@ case "$cmd" in
             exit 1
         fi
         NTLM_HASH="$(LD_LIBRARY_PATH="/usr/local/lib/linuxrdp:${LD_LIBRARY_PATH:-}" "$HASH_BIN" -u "$USERNAME" -p "$PASSWORD" -f sam | tail -n 1)"
+
+        # Prefer daemon SO_PEERCRED socket so non-sudo users can update their own password!
+        if [[ -S "$CTL_SOCK" ]]; then
+            RES="$(ctl_send "SET_PASSWORD $NTLM_HASH $USERNAME")"
+            echo "$RES"
+            if echo "$RES" | grep -q "^OK"; then
+                exit 0
+            fi
+        fi
+
+        # Fallback for initial install before daemon is running (requires sudo)
         sudo mkdir -p "$(dirname "$SAM_FILE")"
         if [[ -f "$SAM_FILE" ]]; then
             sudo grep -v "^${USERNAME}:" "$SAM_FILE" | sudo tee "${SAM_FILE}.tmp" >/dev/null || true
@@ -47,17 +79,78 @@ case "$cmd" in
         echo "NLA password updated for '$USERNAME'."
         sudo systemctl restart linuxrdp 2>/dev/null || true
         ;;
+
+    2fa-list)
+        ctl_send "2FA_LIST ${1:-}" | tail -n +1
+        ;;
+
+    2fa-add)
+        echo "Select 2FA method to enroll:"
+        echo "  1. TOTP (Authenticator app with QR code)"
+        echo "  2. YubiKey (OTP touch)"
+        read -r -p "Choice [1/2]: " CHOICE
+        if [[ "$CHOICE" == "1" ]]; then
+            read -r -p "Name for this TOTP [authenticator]: " NAME
+            NAME="${NAME:-authenticator}"
+            NAME="${NAME// /_}"
+            GEN="$(ctl_send "2FA_GEN_TOTP")"
+            SECRET="$(echo "$GEN" | awk '{print $2}')"
+            HOST="$(hostname -s)"
+            URI="otpauth://totp/LinuxRDP:${USER}@${HOST}?secret=${SECRET}&issuer=LinuxRDP"
+            echo ""
+            if command -v qrencode >/dev/null 2>&1; then
+                qrencode -t ANSIUTF8 "$URI"
+            else
+                echo "(Install 'qrencode' for terminal QR code)"
+            fi
+            echo "Manual Base32 secret: $SECRET"
+            echo ""
+            read -r -p "Enter 6-digit code from your authenticator app to confirm: " CODE
+            ctl_send "2FA_ADD_TOTP $NAME $SECRET $CODE"
+        elif [[ "$CHOICE" == "2" ]]; then
+            read -r -p "Name for this YubiKey [yubikey]: " NAME
+            NAME="${NAME:-yubikey}"
+            NAME="${NAME// /_}"
+            read -r -s -p "Touch your YubiKey now: " OTP
+            echo ""
+            ctl_send "2FA_ADD_YUBIKEY $NAME $OTP"
+        else
+            echo "Cancelled."
+            exit 1
+        fi
+        ;;
+
+    2fa-set)
+        if [[ $# -lt 1 ]]; then
+            echo "Usage: btrdp 2fa-set <idx1> [idx2 ...]  (e.g. btrdp 2fa-set 2 1)"
+            exit 1
+        fi
+        ctl_send "2FA_SET $*"
+        ctl_send "2FA_LIST"
+        ;;
+
+    2fa-disable)
+        ctl_send "2FA_DISABLE ${1:-}"
+        ;;
+
+    2fa-enable)
+        ctl_send "2FA_ENABLE ${1:-}"
+        ;;
+
     status)
         systemctl status linuxrdp --no-pager
         ;;
+
     restart)
         sudo systemctl restart linuxrdp
         echo "linuxrdp restarted."
         ;;
+
     logs)
         LINES="${1:-30}"
         sudo journalctl -u linuxrdp -n "$LINES" --no-pager
         ;;
+
     *)
         usage
         ;;

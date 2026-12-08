@@ -1,0 +1,30 @@
+#pragma once
+
+#include <atomic>
+#include <string>
+#include <thread>
+
+namespace linuxrdp {
+
+// Local Unix domain control socket (/run/linuxrdp/ctl.sock) using kernel SO_PEERCRED
+// so non-sudo users can safely manage their own 2FA & RDP password without sudo.
+class ControlServer {
+public:
+    explicit ControlServer(std::string sam_file = "/etc/linuxrdp/sam");
+    ~ControlServer();
+
+    bool start(const std::string& socket_path = "/run/linuxrdp/ctl.sock");
+    void stop();
+
+private:
+    void accept_loop();
+    std::string handle_command(const std::string& caller_user, bool is_root, const std::string& line);
+
+    std::string sam_file_;
+    std::string socket_path_;
+    int listen_fd_ = -1;
+    std::atomic<bool> running_{false};
+    std::thread thread_;
+};
+
+} // namespace linuxrdp

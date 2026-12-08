@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+CTL_SOCK="/run/linuxrdp/ctl.sock"
+
+ctl_send() {
+    python3 -c "
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect('$CTL_SOCK')
+s.sendall((sys.argv[1] + '\n').encode())
+out = b''
+while True:
+    c = s.recv(4096)
+    if not c: break
+    out += c
+sys.stdout.write(out.decode(errors='replace'))
+" "$1"
+}
+
+LIST_OUT="$(ctl_send "2FA_LIST" 2>/dev/null || true)"
+if ! echo "$LIST_OUT" | head -n 1 | grep -q "status=enabled"; then
+    exit 0
+fi
+
+# Extract ordered factor descriptions (1. ... [PRIMARY], 2. ...)
+mapfile -t FACTORS < <(echo "$LIST_OUT" | tail -n +2 | grep -E '^[0-9]+\.' || true)
+if [[ ${#FACTORS[@]} -eq 0 ]]; then
+    exit 0
+fi
+
+IDX=0
+while true; do
+    CURRENT="${FACTORS[$IDX]}"
+    TITLE="LinuxRDP 2FA Verification"
+    PROMPT="Verify to unlock your desktop session:\n\nMethod: $CURRENT\n(Enter 6-digit TOTP or touch your YubiKey)"
+    if [[ ${#FACTORS[@]} -gt 1 ]]; then
+        PROMPT="$PROMPT\n\nClick Cancel to switch to the next fallback 2FA method."
+    fi
+
+    CODE="$(zenity --entry --hide-text --title="$TITLE" --text="$PROMPT" 2>/dev/null || echo "__SWITCH__")"
+    if [[ "$CODE" == "__SWITCH__" ]]; then
+        if [[ ${#FACTORS[@]} -gt 1 ]]; then
+            IDX=$(( (IDX + 1) % ${#FACTORS[@]} ))
+            continue
+        else
+            exit 1
+        fi
+    fi
+
+    if [[ -z "$CODE" ]]; then
+        continue
+    fi
+
+    RES="$(ctl_send "2FA_VERIFY $CODE $IDX" 2>/dev/null || echo "ERR")"
+    if echo "$RES" | grep -q "^OK"; then
+        exit 0
+    fi
+
+    zenity --error --title="$TITLE" --text="Invalid 2FA code. Please try again." 2>/dev/null || true
+done

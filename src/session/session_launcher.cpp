@@ -1,4 +1,5 @@
 #include "session/session_launcher.hpp"
+#include "auth/two_factor.hpp"
 
 #include <chrono>
 #include <csignal>
@@ -202,12 +203,25 @@ std::string SessionLauncher::ensure_session(
             }
         }
 
+        // If user has 2FA enabled, run the in-session 2FA gate before starting the desktop.
+        bool needs_2fa = false;
+        if (!username.empty()) {
+            auto tfa = load_user_2fa(username);
+            needs_2fa = tfa.enabled && !tfa.factors.empty();
+        }
+
         setenv("DISPLAY", dpy.c_str(), 1);
         setenv("XDG_SESSION_TYPE", "x11", 1);
-        if (std::filesystem::exists("/usr/bin/dbus-run-session")) {
-            execlp("dbus-run-session", "dbus-run-session", "--", "/bin/sh", "-c", cmd.c_str(), nullptr);
+
+        std::string launch_cmd = cmd;
+        if (needs_2fa && std::filesystem::exists("/usr/local/bin/btrdp-2fa-gate")) {
+            launch_cmd = "/usr/local/bin/btrdp-2fa-gate && exec " + cmd;
         }
-        execlp("/bin/sh", "/bin/sh", "-c", cmd.c_str(), nullptr);
+
+        if (std::filesystem::exists("/usr/bin/dbus-run-session")) {
+            execlp("dbus-run-session", "dbus-run-session", "--", "/bin/sh", "-c", launch_cmd.c_str(), nullptr);
+        }
+        execlp("/bin/sh", "/bin/sh", "-c", launch_cmd.c_str(), nullptr);
         _exit(127);
     }
     ms.session_pid = spid;
