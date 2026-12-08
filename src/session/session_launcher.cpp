@@ -123,6 +123,7 @@ std::string SessionLauncher::ensure_session(
                   "-config", "xorg-linuxrdp.conf",
                   "-logfile", xorg_log.c_str(),
                   "-nolisten", "tcp",
+                  "-ac",
                   "-noreset",
                   nullptr);
             _exit(127);
@@ -162,6 +163,7 @@ std::string SessionLauncher::ensure_session(
                    "+extension", "DAMAGE",
                    "+extension", "XTEST",
                    "-nolisten", "tcp",
+                   "-ac",
                    nullptr);
             _exit(127);
         }
