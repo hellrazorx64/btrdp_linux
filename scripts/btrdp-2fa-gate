@@ -61,8 +61,9 @@ root.title("LinuxRDP 2FA Gate")
 sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
 root.geometry(f"{sw}x{sh}+0+0")
 root.configure(bg="#111318")
-root.overrideredirect(True)
+root.attributes("-fullscreen", True)
 root.attributes("-topmost", True)
+root.protocol("WM_DELETE_WINDOW", lambda: None)
 root.lift()
 
 idx = 0
@@ -117,9 +118,18 @@ if len(factors) > 1:
               bg="#374151", fg="#ffffff", relief="flat", padx=14, pady=6,
               font=("Sans", 11)).pack(side="left", padx=6)
 
+def keep_on_top():
+    try:
+        root.lift()
+        root.attributes("-topmost", True)
+        entry.focus_force()
+        root.after(500, keep_on_top)
+    except Exception:
+        pass
+
 root.bind("<Return>", verify)
 root.bind("<Escape>", lambda e: "break")
-root.after(100, lambda: (root.grab_set_global(), entry.focus_force()))
+root.after(100, lambda: (root.grab_set_global(), keep_on_top()))
 root.mainloop()
 sys.exit(1)
 PYEOF
