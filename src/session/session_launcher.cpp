@@ -32,6 +32,12 @@ void drop_privileges_if_root(const std::string& username, std::string& out_home)
     setenv("USER", pw->pw_name, 1);
     setenv("LOGNAME", pw->pw_name, 1);
     setenv("HOME", out_home.c_str(), 1);
+    std::string xdg_rt = "/run/user/" + std::to_string(pw->pw_uid);
+    if (std::filesystem::exists(xdg_rt)) {
+        setenv("XDG_RUNTIME_DIR", xdg_rt.c_str(), 1);
+    } else {
+        unsetenv("XDG_RUNTIME_DIR");
+    }
     if (chdir(out_home.c_str()) != 0) {
         (void)chdir("/tmp");
     }

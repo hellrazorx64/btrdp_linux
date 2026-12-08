@@ -947,13 +947,20 @@ void handle_peer_thread(freerdp_peer* client, ServerConfig config, SessionLaunch
     freerdp_settings_set_pointer_len(settings, FreeRDP_RdpServerCertificate, cert, 1);
     freerdp_settings_set_pointer_len(settings, FreeRDP_RdpServerRsaKey, key, 1);
     freerdp_settings_set_bool(settings, FreeRDP_RdpSecurity, FALSE);
-    bool enable_nla = !config.nla_sam_file.empty() &&
-                      std::filesystem::exists(config.nla_sam_file);
-    if (enable_nla) {
+    bool sam_configured = !config.nla_sam_file.empty();
+    bool sam_exists = sam_configured && std::filesystem::exists(config.nla_sam_file);
+    if (sam_exists) {
         freerdp_settings_set_bool(settings, FreeRDP_TlsSecurity, FALSE);
         freerdp_settings_set_string(settings, FreeRDP_NtlmSamFile, config.nla_sam_file.c_str());
         freerdp_settings_set_bool(settings, FreeRDP_NlaSecurity, TRUE);
         std::cout << "[auth] NLA (CredSSP) ENFORCED using SAM file: " << config.nla_sam_file << "\n";
+    } else if (sam_configured) {
+        // Fail closed: never allow unauthenticated login when NLA SAM is configured but missing.
+        std::cerr << "[auth] Refusing connection: NLA SAM file missing (" << config.nla_sam_file
+                  << "). Run: btrdp set-password <username>\n";
+        freerdp_peer_context_free(client);
+        freerdp_peer_free(client);
+        return;
     } else {
         freerdp_settings_set_bool(settings, FreeRDP_TlsSecurity, TRUE);
         freerdp_settings_set_bool(settings, FreeRDP_NlaSecurity, FALSE);

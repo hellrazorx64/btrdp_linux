@@ -46,5 +46,11 @@ sed -e "s|__USER__|$TARGET_USER|g" -e "s|__HOME__|$TARGET_HOME|g" \
 sudo systemctl daemon-reload
 sudo systemctl enable --now linuxrdp.service
 
-echo "Done! Check status with: systemctl status linuxrdp"
+if [[ ! -f /etc/linuxrdp/sam ]]; then
+    echo ""
+    echo "No RDP password configured yet — setting NLA password for '$TARGET_USER' now:"
+    /usr/local/bin/btrdp set-password "$TARGET_USER"
+fi
+
+echo "Done! Check status with: btrdp status"
 echo "Edit /etc/linuxrdp/linuxrdp.conf to switch session=auto / xfce4-session / startplasma-x11"
