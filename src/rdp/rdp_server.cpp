@@ -65,6 +65,7 @@ struct PeerSession {
 
     std::atomic<bool> activated{false};
     std::atomic<bool> active{false};
+    std::atomic<bool> output_suppressed{false};
     std::atomic<bool> gfx_ready{false};
     std::atomic<bool> avc420_supported{false};
     std::thread render_thread;
@@ -661,6 +662,10 @@ void render_loop(PeerSession* session) {
 
     auto last_cursor_check = std::chrono::steady_clock::now();
     while (session->active) {
+        if (session->output_suppressed) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            continue;
+        }
         auto now = std::chrono::steady_clock::now();
 
         if (std::chrono::duration_cast<std::chrono::milliseconds>(now - last_cursor_check).count() >= 50) {
@@ -833,6 +838,15 @@ BOOL on_peer_post_connect(freerdp_peer* client) {
     return TRUE;
 }
 
+BOOL on_suppress_output(rdpContext* context, BYTE allow, const RECTANGLE_16*) {
+    auto* session = get_session(context);
+    if (session) {
+        session->output_suppressed = (allow == 0);
+        std::cout << "[rdp] Output " << (allow ? "resumed" : "suppressed (minimized)") << "\n";
+    }
+    return TRUE;
+}
+
 BOOL on_peer_activate(freerdp_peer* client) {
     auto* session = get_session(client->context);
     session->activated = true;
@@ -983,6 +997,7 @@ void handle_peer_thread(freerdp_peer* client, ServerConfig config, SessionLaunch
     session->vcm = WTSOpenServerA(reinterpret_cast<LPSTR>(client->context));
     client->PostConnect = on_peer_post_connect;
     client->Activate = on_peer_activate;
+    client->context->update->SuppressOutput = on_suppress_output;
     client->context->input->MouseEvent = on_mouse_event;
     client->context->input->KeyboardEvent = on_keyboard_event;
 
