@@ -62,7 +62,7 @@ bool X11Capture::init(const std::string& display_name) {
 
     const size_t buf_size = static_cast<size_t>(shm_image_->bytes_per_line) *
                             static_cast<size_t>(shm_image_->height);
-    shm_info_.shmid = shmget(IPC_PRIVATE, buf_size, IPC_CREAT | 0600);
+    shm_info_.shmid = shmget(IPC_PRIVATE, buf_size, IPC_CREAT | 0666);
     if (shm_info_.shmid < 0) {
         std::cerr << "[capture] shmget failed\n";
         shutdown();
