@@ -8,6 +8,7 @@
 #include "pipeline/activity_classifier.hpp"
 
 #include <X11/extensions/XTest.h>
+#include <X11/keysym.h>
 #include <freerdp/channels/channels.h>
 #include <freerdp/channels/wtsvc.h>
 #include <freerdp/codec/color.h>
@@ -813,27 +814,33 @@ BOOL on_keyboard_event(rdpInput* input, UINT16 flags, UINT8 code) {
     bool is_down = !(flags & KBD_FLAGS_RELEASE);
     bool is_ext = (flags & KBD_FLAGS_EXTENDED) != 0;
 
-    // Map RDP AT scancodes to Linux evdev/X11 keycodes.
+    // Map extended RDP scancodes via XKeysymToKeycode so they work on both
+    // evdev and legacy xfree86 Xorg keymaps (e.g. Up won't trigger PrintScreen).
     unsigned int x11_keycode = static_cast<unsigned int>(code) + 8;
     if (is_ext) {
+        KeySym ks = NoSymbol;
         switch (code) {
-            case 0x1C: x11_keycode = 104; break; // KP_Enter
-            case 0x1D: x11_keycode = 105; break; // Control_R
-            case 0x35: x11_keycode = 106; break; // KP_Divide
-            case 0x38: x11_keycode = 108; break; // Alt_R
-            case 0x47: x11_keycode = 110; break; // Home
-            case 0x48: x11_keycode = 111; break; // Up
-            case 0x49: x11_keycode = 112; break; // Page_Up
-            case 0x4B: x11_keycode = 113; break; // Left
-            case 0x4D: x11_keycode = 114; break; // Right
-            case 0x4F: x11_keycode = 115; break; // End
-            case 0x50: x11_keycode = 116; break; // Down
-            case 0x51: x11_keycode = 117; break; // Page_Down
-            case 0x52: x11_keycode = 118; break; // Insert
-            case 0x53: x11_keycode = 119; break; // Delete
-            case 0x5B: x11_keycode = 133; break; // Super_L
-            case 0x5C: x11_keycode = 134; break; // Super_R
+            case 0x1C: ks = XK_KP_Enter; break;
+            case 0x1D: ks = XK_Control_R; break;
+            case 0x35: ks = XK_KP_Divide; break;
+            case 0x38: ks = XK_Alt_R; break;
+            case 0x47: ks = XK_Home; break;
+            case 0x48: ks = XK_Up; break;
+            case 0x49: ks = XK_Page_Up; break;
+            case 0x4B: ks = XK_Left; break;
+            case 0x4D: ks = XK_Right; break;
+            case 0x4F: ks = XK_End; break;
+            case 0x50: ks = XK_Down; break;
+            case 0x51: ks = XK_Page_Down; break;
+            case 0x52: ks = XK_Insert; break;
+            case 0x53: ks = XK_Delete; break;
+            case 0x5B: ks = XK_Super_L; break;
+            case 0x5C: ks = XK_Super_R; break;
             default: break;
+        }
+        if (ks != NoSymbol) {
+            KeyCode kc = XKeysymToKeycode(dpy, ks);
+            if (kc != 0) x11_keycode = kc;
         }
     }
 
