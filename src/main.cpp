@@ -34,6 +34,8 @@ void print_usage(const char* prog) {
 } // namespace
 
 int main(int argc, char** argv) {
+    std::cout << std::unitbuf;
+    std::cerr << std::unitbuf;
     XInitThreads();
 
     linuxrdp::AppConfig cfg{};

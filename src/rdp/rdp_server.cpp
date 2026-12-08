@@ -703,16 +703,14 @@ BOOL on_peer_post_connect(freerdp_peer* client) {
     auto* session = get_session(client->context);
     rdpSettings* settings = client->context->settings;
 
-    if (session->config.require_auth) {
+    bool enable_nla = !session->config.nla_sam_file.empty() &&
+                      std::filesystem::exists(session->config.nla_sam_file);
+    if (enable_nla) {
         const char* user = freerdp_settings_get_string(settings, FreeRDP_Username);
-        const char* pass = freerdp_settings_get_string(settings, FreeRDP_Password);
-        std::string username = user ? user : "";
-        std::string password = pass ? pass : "";
-        if (!authenticate_pam(username, password)) {
-            std::cerr << "[auth] Rejected login for user: '" << username << "'\n";
+        if (!user || user[0] == '\0') {
+            std::cerr << "[auth] Rejected unauthenticated connection (NLA required)\n";
             return FALSE;
         }
-        std::cout << "[auth] Authenticated user: " << username << "\n";
     }
 
     // Match the exact fullscreen / multi-monitor bounding box requested by Windows mstsc.exe.
