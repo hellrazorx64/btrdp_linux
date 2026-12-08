@@ -869,7 +869,7 @@ BOOL on_peer_activate(freerdp_peer* client) {
                 std::string dpy = session->config.display;
                 std::thread([session, user, dpy]() {
                     // Skip if a gate is already running (e.g. fresh session launch).
-                    if (std::system("pgrep -f btrdp-2fa-gate >/dev/null 2>&1") == 0) return;
+                    if (std::system("pgrep -x btrdp-2fa-gate >/dev/null 2>&1") == 0) return;
                     pid_t pid = fork();
                     if (pid == 0) {
                         struct passwd* pw = getpwnam(user.c_str());
