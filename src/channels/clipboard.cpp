@@ -444,7 +444,9 @@ UINT ClipboardChannel::on_client_file_contents_response(
         }
     }
 
-    constexpr uint64_t kChunkSize = 16384;
+    // Keep each FILECONTENTS_RANGE chunk <= 1400 bytes so it fits inside a single
+    // 1600-byte RDP static virtual channel packet without triggering FreeRDP 3 SVC fragmentation.
+    constexpr uint64_t kChunkSize = 1400;
     uint32_t to_read = static_cast<uint32_t>(std::min<uint64_t>(kChunkSize, rf.size - rf.offset));
     CLIPRDR_FILE_CONTENTS_REQUEST req{};
     req.common.msgType = CB_FILECONTENTS_REQUEST;
