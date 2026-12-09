@@ -14,6 +14,7 @@ FORCE_LOCK = "--force" in sys.argv[1:]
 # so multiple gates can never stack and fight over focus/lifting.
 disp_tag = re.sub(r'[^A-Za-z0-9_.-]', '_', os.environ.get("DISPLAY", "0"))
 PID_FILE = f"/tmp/btrdp-2fa-gate-{os.getuid()}-{disp_tag}.pid"
+LOCK_FILE = f"/tmp/btrdp-2fa-gate-{disp_tag}.lock"
 try:
     if os.path.exists(PID_FILE):
         old_pid = int(open(PID_FILE).read().strip())
@@ -31,6 +32,11 @@ def _cleanup_pid():
     try:
         if os.path.exists(PID_FILE) and open(PID_FILE).read().strip() == str(os.getpid()):
             os.remove(PID_FILE)
+    except Exception:
+        pass
+    try:
+        if os.path.exists(LOCK_FILE) and open(LOCK_FILE).read().startswith(f"{os.getpid()} "):
+            os.remove(LOCK_FILE)
     except Exception:
         pass
 
@@ -85,65 +91,28 @@ except ImportError:
         if code and ctl_send(f"2FA_VERIFY {code} {idx}").startswith("OK"):
             sys.exit(0)
 
-def get_monitors():
-    try:
-        out = subprocess.check_output(["xrandr", "--listmonitors"], text=True, stderr=subprocess.DEVNULL)
-        mons = []
-        for line in out.splitlines():
-            m = re.search(r'(\d+)/\d+x(\d+)/\d+\+(-?\d+)\+(-?\d+)', line)
-            if m:
-                mons.append(tuple(int(v) for v in m.groups()))
-        if mons:
-            return mons
-    except Exception:
-        pass
-    return []
-
 root = tk.Tk()
 root.title("LinuxRDP 2FA Gate")
-monitors = get_monitors()
-if monitors:
-    mw, mh, mx, my = monitors[0]
-    root.geometry(f"{mw}x{mh}+{mx}+{my}")
-else:
-    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-    root.geometry(f"{sw}x{sh}+0+0")
+sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+root.geometry(f"{sw}x{sh}+0+0")
 root.configure(bg="#111318")
 root.attributes("-fullscreen", True)
 root.attributes("-topmost", True)
 root.protocol("WM_DELETE_WINDOW", lambda: None)
 root.lift()
 
-# Cover all monitors EXCEPT the one currently hosting the 2FA modal
-curtains = []
-last_state = None
-
-def sync_curtains():
-    global last_state
-    mons = get_monitors()
-    rx = root.winfo_x() + root.winfo_width() // 2
-    ry = root.winfo_y() + root.winfo_height() // 2
-    state = (tuple(mons), rx // 100, ry // 100)
-    if state == last_state:
-        return
-    last_state = state
-    for c in curtains:
-        try:
-            c.destroy()
-        except Exception:
-            pass
-    curtains.clear()
-    for (mw, mh, mx, my) in mons:
-        if mx <= rx < mx + mw and my <= ry < my + mh:
-            continue
-        c = tk.Toplevel(root)
-        c.overrideredirect(True)
-        c.geometry(f"{mw}x{mh}+{mx}+{my}")
-        c.configure(bg="#111318")
-        c.attributes("-topmost", True)
-        c.bind("<Button>", lambda _e: (root.lift(), entry.focus_force()))
-        c.lift()
-        curtains.append(c)
+def publish_lock_rect():
+    try:
+        rx, ry = root.winfo_x(), root.winfo_y()
+        rw, rh = root.winfo_width(), root.winfo_height()
+        if rw > 10 and rh > 10:
+            tmp = LOCK_FILE + ".tmp"
+            with open(tmp, "w") as f:
+                f.write(f"{os.getpid()} {rx} {ry} {rw} {rh}\n")
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, LOCK_FILE)
+    except Exception:
+        pass
 
 idx = 0
 
@@ -225,9 +194,7 @@ grabbed = False
 def keep_on_top():
     global grabbed
     try:
-        sync_curtains()
-        for c in curtains:
-            c.lift()
+        publish_lock_rect()
         root.lift()
         root.attributes("-topmost", True)
         if not grabbed:
@@ -246,7 +213,7 @@ root.bind("<Return>", verify)
 root.bind("<KP_Enter>", verify)
 root.bind("<Escape>", lambda e: "break")
 root.update()
-sync_curtains()
+publish_lock_rect()
 root.lift()
 entry.focus_force()
 root.after(200, keep_on_top)

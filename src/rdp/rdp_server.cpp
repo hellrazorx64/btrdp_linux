@@ -53,6 +53,7 @@ struct MonitorSurface {
     bool is_primary = false;
     std::unique_ptr<H264Encoder> h264;
     bool h264_ready = false;
+    bool blacked_out = false;
 };
 
 struct PeerSession {
@@ -73,6 +74,11 @@ struct PeerSession {
     std::atomic<bool> active{false};
     std::atomic<bool> output_suppressed{false};
     std::atomic<bool> gate_pending{false};
+    std::atomic<bool> gate_locked{false};
+    std::atomic<int32_t> gate_mon_x{0};
+    std::atomic<int32_t> gate_mon_y{0};
+    std::atomic<int32_t> gate_mon_w{0};
+    std::atomic<int32_t> gate_mon_h{0};
     std::atomic<bool> gfx_ready{false};
     std::atomic<bool> avc420_supported{false};
     std::string username;
@@ -663,6 +669,47 @@ void update_cursor_shape(PeerSession* session) {
     XFree(img);
 }
 
+bool read_gate_lock(const std::string& display, int32_t& gx, int32_t& gy, int32_t& gw, int32_t& gh) {
+    std::string tag = display.empty() ? "0" : display;
+    for (char& ch : tag) {
+        if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '_' && ch != '.' && ch != '-') {
+            ch = '_';
+        }
+    }
+    std::string path = "/tmp/btrdp-2fa-gate-" + tag + ".lock";
+    std::ifstream in(path);
+    if (!in) return false;
+    pid_t pid = 0;
+    if (!(in >> pid >> gx >> gy >> gw >> gh)) return false;
+    if (pid <= 0 || kill(pid, 0) != 0) return false;
+    return gw > 10 && gh > 10;
+}
+
+void send_solid_black_frame(PeerSession* session, MonitorSurface& ms, uint32_t frame_id) {
+    if (!session->rdpgfx || !session->gfx_ready) return;
+    std::lock_guard<std::mutex> lock(session->gfx_mutex);
+    RDPGFX_START_FRAME_PDU start{};
+    start.frameId = frame_id;
+    start.timestamp = frame_id * 16;
+    session->rdpgfx->StartFrame(session->rdpgfx, &start);
+
+    RDPGFX_SOLID_FILL_PDU fill{};
+    fill.surfaceId = ms.surface_id;
+    fill.fillPixel = {0x18, 0x13, 0x11, 0xFF}; // #111318 in BGRA
+    RECTANGLE_16 rect{};
+    rect.left = 0;
+    rect.top = 0;
+    rect.right = static_cast<UINT16>(ms.width);
+    rect.bottom = static_cast<UINT16>(ms.height);
+    fill.fillRectCount = 1;
+    fill.fillRects = &rect;
+    session->rdpgfx->SolidFill(session->rdpgfx, &fill);
+
+    RDPGFX_END_FRAME_PDU end{};
+    end.frameId = frame_id;
+    session->rdpgfx->EndFrame(session->rdpgfx, &end);
+}
+
 void render_loop(PeerSession* session) {
     CapturedFrame frame{};
     EncodedH264Frame encoded{};
@@ -721,9 +768,58 @@ void render_loop(PeerSession* session) {
                       << " (dirty=" << static_cast<int>(decision.dirty_ratio * 100) << "%)\n";
         }
 
+        int32_t gx = 0, gy = 0, gw = 0, gh = 0;
+        bool gate_locked = read_gate_lock(session->config.display, gx, gy, gw, gh);
+        int32_t gcx = gx + gw / 2;
+        int32_t gcy = gy + gh / 2;
+        if (gate_locked) {
+            bool matched = false;
+            for (const auto& ms : session->surfaces) {
+                if (ms.x <= gcx && gcx < ms.x + ms.width && ms.y <= gcy && gcy < ms.y + ms.height) {
+                    session->gate_mon_x = ms.x;
+                    session->gate_mon_y = ms.y;
+                    session->gate_mon_w = ms.width;
+                    session->gate_mon_h = ms.height;
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched && !session->surfaces.empty()) {
+                const auto& ms0 = session->surfaces[0];
+                session->gate_mon_x = ms0.x;
+                session->gate_mon_y = ms0.y;
+                session->gate_mon_w = ms0.width;
+                session->gate_mon_h = ms0.height;
+            }
+        }
+        session->gate_locked = gate_locked;
+
         for (auto& ms : session->surfaces) {
+            bool is_modal_mon = !gate_locked ||
+                (ms.x == session->gate_mon_x && ms.y == session->gate_mon_y &&
+                 ms.width == session->gate_mon_w && ms.height == session->gate_mon_h);
+
+            if (gate_locked && !is_modal_mon) {
+                if (!ms.blacked_out) {
+                    uint32_t frame_id = session->next_frame_id++;
+                    {
+                        std::lock_guard<std::mutex> lock(session->ack_mutex);
+                        session->inflight_frames[frame_id] = now;
+                    }
+                    send_solid_black_frame(session, ms, frame_id);
+                    ms.blacked_out = true;
+                }
+                continue;
+            }
+
+            bool unblacked = false;
+            if (ms.blacked_out) {
+                ms.blacked_out = false;
+                unblacked = true;
+            }
+
             std::vector<Rect> local_rects;
-            if (frame.full_frame) {
+            if (frame.full_frame || unblacked) {
                 local_rects.push_back({0, 0, ms.width, ms.height});
             } else {
                 for (const auto& r : frame.dirty_rects) {
@@ -756,7 +852,7 @@ void render_loop(PeerSession* session) {
             const bool use_avc420 =
                 ms.h264_ready &&
                 session->avc420_supported &&
-                (frame.full_frame ||
+                (frame.full_frame || unblacked ||
                  decision.trigger_reconstruction ||
                  decision.mode == StreamMode::STREAMING_FLUID ||
                  mon_dirty_ratio >= 0.015);
@@ -768,7 +864,7 @@ void render_loop(PeerSession* session) {
                 int32_t qp = decision.trigger_reconstruction ? 14 : decision.target_qp;
                 if (ms.h264->encode_bgra(
                         mon_ptr, frame.stride, qp,
-                        decision.force_keyframe || frame.full_frame || decision.trigger_reconstruction,
+                        decision.force_keyframe || frame.full_frame || unblacked || decision.trigger_reconstruction,
                         encoded)) {
                     send_avc420_frame(session, ms, encoded, frame_id);
                 }
@@ -880,10 +976,6 @@ BOOL on_peer_activate(freerdp_peer* client) {
             std::string user = session->username;
             std::string dpy = session->config.display;
             std::thread([session, user, dpy]() {
-                if (std::system("pgrep -x btrdp-2fa-gate >/dev/null 2>&1") == 0) {
-                    session->gate_pending = false;
-                    return;
-                }
                 pid_t pid = fork();
                 if (pid == 0) {
                     struct passwd* pw = getpwnam(user.c_str());
@@ -924,6 +1016,15 @@ BOOL on_peer_activate(freerdp_peer* client) {
 BOOL on_mouse_event(rdpInput* input, UINT16 flags, UINT16 x, UINT16 y) {
     auto* session = get_session(input->context);
     if (!session || session->gate_pending) return TRUE;
+    if (session->gate_locked) {
+        int32_t mx = session->gate_mon_x;
+        int32_t my = session->gate_mon_y;
+        int32_t mw = session->gate_mon_w;
+        int32_t mh = session->gate_mon_h;
+        if (mw > 0 && mh > 0 && (x < mx || x >= mx + mw || y < my || y >= my + mh)) {
+            return TRUE;
+        }
+    }
     Display* dpy = session->capture.display();
     if (!dpy) return TRUE;
 
