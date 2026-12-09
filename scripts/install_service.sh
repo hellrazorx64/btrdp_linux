@@ -17,6 +17,7 @@ echo "[2/4] Installing binaries to /usr/local/bin/..."
 sudo install -m 755 "$ROOT_DIR/build/linuxrdp" /usr/local/bin/linuxrdp
 sudo install -m 755 "$ROOT_DIR/scripts/btrdp" /usr/local/bin/btrdp
 sudo install -m 755 "$ROOT_DIR/scripts/btrdp-2fa-gate" /usr/local/bin/btrdp-2fa-gate
+sudo install -m 755 "$ROOT_DIR/scripts/btrdp-drop" /usr/local/bin/btrdp-drop
 
 echo "[3/4] Installing config, Xorg dummy config, and TLS certs to /etc/linuxrdp/..."
 sudo mkdir -p /etc/linuxrdp/certs /etc/X11

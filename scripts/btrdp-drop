@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""
+btrdp-drop: Zero-config, token-authenticated HTTPS drag-and-drop file transfer
+for LinuxRDP. Reuses /etc/linuxrdp/certs/server.crt & server.key (or falls back
+to HTTP if certs aren't readable by non-root user) and auto-copies the URL to
+the X11/RDP clipboard.
+"""
+import html
+import http.server
+import os
+import secrets
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import urllib.parse
+from pathlib import Path
+
+PORT = int(os.environ.get("BTRDP_DROP_PORT", "8443"))
+TARGET_DIR = Path(sys.argv[1]).expanduser().resolve() if len(sys.argv) > 1 else (Path.home() / "Downloads")
+TARGET_DIR.mkdir(parents=True, exist_ok=True)
+TOKEN = secrets.token_urlsafe(18)
+
+HTML_PAGE = """<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>LinuxRDP File Drop</title>
+<style>
+  body { font-family: system-ui, sans-serif; background: #111318; color: #e5e7eb; max-width: 760px; margin: 40px auto; padding: 0 20px; }
+  h2 { color: #fff; margin-bottom: 6px; }
+  .sub { color: #9ca3af; font-size: 14px; margin-bottom: 24px; }
+  #drop { border: 2px dashed #3b82f6; border-radius: 12px; padding: 48px 20px; text-align: center; background: #1c2028; cursor: pointer; transition: 0.15s; }
+  #drop.over { background: #1e293b; border-color: #60a5fa; }
+  #prog { margin-top: 16px; font-size: 14px; color: #93c5fd; min-height: 22px; }
+  ul { list-style: none; padding: 0; margin-top: 24px; }
+  li { display: flex; justify-content: space-between; padding: 10px 14px; background: #1c2028; border-radius: 8px; margin-bottom: 8px; }
+  a { color: #60a5fa; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .sz { color: #9ca3af; font-size: 13px; }
+</style>
+</head>
+<body>
+  <h2>LinuxRDP File Drop</h2>
+  <div class="sub">Target folder: <code>__DIR__</code></div>
+  <div id="drop">Drag &amp; drop files here (or click to select) — supports 100MB+ files<input id="file" type="file" multiple style="display:none"></div>
+  <div id="prog"></div>
+  <h3>Files in folder (click to download to Windows)</h3>
+  <ul>__FILES__</ul>
+<script>
+const drop = document.getElementById('drop');
+const inp = document.getElementById('file');
+const prog = document.getElementById('prog');
+drop.onclick = () => inp.click();
+drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); uploadFiles(e.dataTransfer.files); };
+inp.onchange = () => uploadFiles(inp.files);
+
+async function uploadFiles(files) {
+  for (const f of files) {
+    prog.textContent = `Uploading ${f.name} (${(f.size/1048576).toFixed(1)} MB)...`;
+    const res = await fetch(`/__TOKEN__/upload?name=${encodeURIComponent(f.name)}`, {
+      method: 'POST',
+      body: f
+    });
+    if (!res.ok) { prog.textContent = `Failed: ${f.name}`; return; }
+  }
+  prog.textContent = 'Upload complete! Reloading...';
+  setTimeout(() => location.reload(), 400);
+}
+</script>
+</body>
+</html>
+"""
+
+class DropHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    def _check_prefix(self):
+        parsed = urllib.parse.urlparse(self.path)
+        prefix = f"/{TOKEN}"
+        if not parsed.path.startswith(prefix):
+            self.send_error(403, "Forbidden")
+            return None, None
+        return parsed.path[len(prefix):] or "/", urllib.parse.parse_qs(parsed.query)
+
+    def do_GET(self):
+        rel, _ = self._check_prefix()
+        if rel is None:
+            return
+        if rel == "/" or rel == "":
+            items = []
+            for p in sorted(TARGET_DIR.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
+                if p.is_file():
+                    sz = p.stat().st_size
+                    label = f"{sz/1048576:.1f} MB" if sz >= 1048576 else f"{sz/1024:.1f} KB"
+                    href = f"/{TOKEN}/dl/{urllib.parse.quote(p.name)}"
+                    items.append(f'<li><a href="{href}">{html.escape(p.name)}</a><span class="sz">{label}</span></li>')
+            page = (HTML_PAGE
+                    .replace("__DIR__", html.escape(str(TARGET_DIR)))
+                    .replace("__TOKEN__", TOKEN)
+                    .replace("__FILES__", "\n".join(items) or "<li>(empty)</li>"))
+            data = page.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+
+        if rel.startswith("/dl/"):
+            fname = Path(urllib.parse.unquote(rel[4:])).name
+            fpath = TARGET_DIR / fname
+            if not fpath.is_file():
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+            self.send_header("Content-Length", str(fpath.stat().st_size))
+            self.end_headers()
+            with fpath.open("rb") as f:
+                shutil.copyfileobj(f, self.wfile, length=1024 * 1024)
+            return
+
+        self.send_error(404)
+
+    def do_POST(self):
+        rel, qs = self._check_prefix()
+        if rel is None:
+            return
+        if rel != "/upload":
+            self.send_error(404)
+            return
+        fname = Path(qs.get("name", ["upload.bin"])[0]).name
+        length = int(self.headers.get("Content-Length", "0"))
+        dest = TARGET_DIR / fname
+        remaining = length
+        with dest.open("wb") as out:
+            while remaining > 0:
+                chunk = self.rfile.read(min(1024 * 1024, remaining))
+                if not chunk:
+                    break
+                out.write(chunk)
+                remaining -= len(chunk)
+        print(f"[drop] Received {fname} ({length / 1048576:.2f} MB) -> {dest}", flush=True)
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"OK")
+
+def get_local_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return "127.0.0.1"
+
+def main():
+    httpd = http.server.ThreadingHTTPServer(("0.0.0.0", PORT), DropHandler)
+    scheme = "http"
+    cert, key = "/etc/linuxrdp/certs/server.crt", "/etc/linuxrdp/certs/server.key"
+    if os.access(cert, os.R_OK) and os.access(key, os.R_OK):
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+        httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+        scheme = "https"
+
+    ip = get_local_ip()
+    url = f"{scheme}://{ip}:{PORT}/{TOKEN}/"
+    print(f"LinuxRDP File Drop listening on: {url}", flush=True)
+    print(f"Target directory: {TARGET_DIR}", flush=True)
+    print("Press Ctrl+C to stop.", flush=True)
+
+    # Auto-copy URL to X11 clipboard so it syncs straight to Windows clipboard!
+    if os.environ.get("DISPLAY"):
+        try:
+            subprocess.run(["xsel", "--clipboard", "--input"], input=url.encode(),
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            print("(URL copied to clipboard — paste into your Windows browser!)", flush=True)
+        except Exception:
+            pass
+
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopped.")
+
+if __name__ == "__main__":
+    main()

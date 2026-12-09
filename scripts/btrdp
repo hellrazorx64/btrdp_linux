@@ -31,6 +31,7 @@ Usage:
   btrdp 2fa-disable                 Disable 2FA for your session
   btrdp 2fa-enable                  Re-enable 2FA for your session
   btrdp lock                        Lock your active session behind the 2FA screen
+  btrdp drop [dir]                  Start HTTPS drag-and-drop file transfer (default: ~/Downloads)
   btrdp status                      Show linuxrdp service status
   btrdp restart                     Restart linuxrdp service (requires sudo)
   btrdp logs [lines]                Show recent linuxrdp logs (default: 30)
@@ -146,6 +147,10 @@ case "$cmd" in
             exit 1
         fi
         exec /usr/local/bin/btrdp-2fa-gate --force
+        ;;
+
+    drop)
+        exec /usr/local/bin/btrdp-drop "${1:-$HOME/Downloads}"
         ;;
 
     status)
