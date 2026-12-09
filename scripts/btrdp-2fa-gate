@@ -144,18 +144,22 @@ if len(factors) > 1:
               bg="#374151", fg="#ffffff", relief="flat", padx=14, pady=6,
               font=("Sans", 11)).pack(side="left", padx=6)
 
+last_size = (sw, sh)
+
 def keep_on_top():
+    global last_size
     try:
         cur_w, cur_h = root.winfo_screenwidth(), root.winfo_screenheight()
-        root.geometry(f"{cur_w}x{cur_h}+0+0")
+        if (cur_w, cur_h) != last_size:
+            last_size = (cur_w, cur_h)
+            root.geometry(f"{cur_w}x{cur_h}+0+0")
         root.lift()
-        root.attributes("-topmost", True)
         try:
             root.grab_set_global()
         except Exception:
             pass
         entry.focus_force()
-        root.after(250, keep_on_top)
+        root.after(500, keep_on_top)
     except Exception:
         pass
 
@@ -164,7 +168,8 @@ entry.bind("<KP_Enter>", verify)
 root.bind("<Return>", verify)
 root.bind("<KP_Enter>", verify)
 root.bind("<Escape>", lambda e: "break")
-root.update_idletasks()
+root.update()
+root.lift()
 root.after(50, keep_on_top)
 root.mainloop()
 sys.exit(1)
