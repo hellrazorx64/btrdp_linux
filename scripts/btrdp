@@ -32,6 +32,7 @@ Usage:
   btrdp 2fa-enable                  Re-enable 2FA for your session
   btrdp lock                        Lock your active session behind the 2FA screen
   btrdp drop [-p PORT] [-f FOLDER]  Start HTTPS drag-and-drop file transfer (default: 8443, ~/Downloads)
+  btrdp mode [1|2]                  Switch graphics mode (1=Compatibility, 2=Super)
   btrdp status                      Show linuxrdp service status
   btrdp restart                     Restart linuxrdp service (requires sudo)
   btrdp logs [lines]                Show recent linuxrdp logs (default: 30)
@@ -59,6 +60,7 @@ if [[ "$cmd" != "drop" && ( "${1:-}" == "-h" || "${1:-}" == "--help" ) ]]; then
         2fa-disable)  echo "Usage: btrdp 2fa-disable [username]   (disable 2FA gate for your session)" ;;
         2fa-enable)   echo "Usage: btrdp 2fa-enable [username]    (re-enable 2FA gate for your session)" ;;
         lock)         echo "Usage: btrdp lock                     (lock active RDP session behind 2FA screen)" ;;
+        mode)         echo "Usage: btrdp mode [1|2]               (1=Compatibility/low-bw, 2=Super/high-crispness)" ;;
         status)       echo "Usage: btrdp status                   (show systemd service status)" ;;
         restart)      echo "Usage: btrdp restart                  (restart linuxrdp service; requires sudo)" ;;
         logs)         echo "Usage: btrdp logs [lines]             (show last N journalctl lines; default 30)" ;;
@@ -177,6 +179,30 @@ case "$cmd" in
 
     drop)
         exec /usr/local/bin/btrdp-drop "$@"
+        ;;
+
+    mode)
+        CONF="/etc/linuxrdp/linuxrdp.conf"
+        CUR="$(grep -E '^graphics_mode=' "$CONF" 2>/dev/null | cut -d= -f2 || echo "compat")"
+        CHOICE="${1:-}"
+        if [[ -z "$CHOICE" ]]; then
+            echo "Current graphics mode: $CUR"
+            echo "  1. Compatibility mode (low-bandwidth, baseline H.264)"
+            echo "  2. Super mode (high profile CABAC, sliced threads, crisp KDE & 60fps)"
+            read -r -p "Choice [1/2]: " CHOICE
+        fi
+        case "$CHOICE" in
+            1|compat) NEW_MODE="compat" ;;
+            2|super)  NEW_MODE="super" ;;
+            *) echo "Invalid choice."; exit 1 ;;
+        esac
+        if grep -q '^graphics_mode=' "$CONF" 2>/dev/null; then
+            sudo sed -i "s/^graphics_mode=.*/graphics_mode=$NEW_MODE/" "$CONF"
+        else
+            echo "graphics_mode=$NEW_MODE" | sudo tee -a "$CONF" >/dev/null
+        fi
+        echo "Graphics mode set to: $NEW_MODE"
+        sudo systemctl restart linuxrdp 2>/dev/null || true
         ;;
 
     status)

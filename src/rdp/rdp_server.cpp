@@ -272,7 +272,9 @@ UINT on_disp_monitor_layout(
         ms.height = mh;
         ms.is_primary = (m.flags & MONITOR_PRIMARY) != 0;
         ms.h264 = std::make_unique<H264Encoder>();
-        ms.h264_ready = ms.h264->init(mw, mh, session->config.max_fps, session->config.max_bitrate_kbps);
+        ms.h264_ready = ms.h264->init(mw, mh, session->config.max_fps,
+                                      session->config.max_bitrate_kbps,
+                                      session->config.graphics_mode == "super");
         session->surfaces.push_back(std::move(ms));
     }
 
@@ -408,7 +410,9 @@ UINT on_rdpgfx_caps_advertise(
         ms.height = session->capture.height();
         ms.is_primary = true;
         ms.h264 = std::make_unique<H264Encoder>();
-        ms.h264_ready = ms.h264->init(ms.width, ms.height, session->config.max_fps, session->config.max_bitrate_kbps);
+        ms.h264_ready = ms.h264->init(ms.width, ms.height, session->config.max_fps,
+                                      session->config.max_bitrate_kbps,
+                                      session->config.graphics_mode == "super");
         session->surfaces.push_back(std::move(ms));
     }
 
@@ -773,8 +777,11 @@ void render_loop(PeerSession* session) {
             }
         }
 
-        int sleep_ms = std::max(1, 1000 / std::max(1, decision.target_fps));
-        std::this_thread::sleep_for(std::chrono::milliseconds(sleep_ms));
+        int frame_ms = std::max(1, 1000 / std::max(1, decision.target_fps));
+        auto deadline = now + std::chrono::milliseconds(frame_ms);
+        if (std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_until(deadline);
+        }
     }
 }
 

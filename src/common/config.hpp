@@ -25,6 +25,7 @@ struct AppConfig {
 
     int32_t max_fps = 60;
     int32_t max_bitrate_kbps = 3000; // Per-monitor VBV cap for low upload speeds
+    std::string graphics_mode = "compat"; // "compat" (low-bandwidth) or "super" (high profile + sliced threads)
     double streaming_threshold = 0.25;
     int32_t reconstruct_ms = 350;
     bool require_auth = false;

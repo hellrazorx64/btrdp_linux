@@ -9,7 +9,8 @@ H264Encoder::~H264Encoder() {
     shutdown();
 }
 
-bool H264Encoder::init(int32_t width, int32_t height, int32_t fps, int32_t max_bitrate_kbps) {
+bool H264Encoder::init(int32_t width, int32_t height, int32_t fps,
+                       int32_t max_bitrate_kbps, bool super_mode) {
     shutdown();
 
     // H.264 YUV420P requires even dimensions.
@@ -36,7 +37,8 @@ bool H264Encoder::init(int32_t width, int32_t height, int32_t fps, int32_t max_b
         0, 1 << 16, 1 << 16);
 
     x264_param_t param{};
-    if (x264_param_default_preset(&param, "ultrafast", "zerolatency") < 0) {
+    const char* preset = super_mode ? "superfast" : "ultrafast";
+    if (x264_param_default_preset(&param, preset, "zerolatency") < 0) {
         std::cerr << "[h264] x264_param_default_preset failed\n";
         shutdown();
         return false;
@@ -52,11 +54,20 @@ bool H264Encoder::init(int32_t width, int32_t height, int32_t fps, int32_t max_b
     param.b_annexb = 1;
     param.i_keyint_max = fps * 2;
     param.rc.i_rc_method = X264_RC_CRF;
-    param.rc.f_rf_constant = 25.0f;
-    param.rc.f_rf_constant_max = 38.0f;
-    if (max_bitrate_kbps > 0) {
-        param.rc.i_vbv_max_bitrate = max_bitrate_kbps;
-        param.rc.i_vbv_buffer_size = max_bitrate_kbps / 2;
+    if (super_mode) {
+        param.b_sliced_threads = 1;
+        param.rc.f_rf_constant = 19.0f;
+        param.rc.f_rf_constant_max = 28.0f;
+        int32_t super_kbps = std::max(max_bitrate_kbps, 12000);
+        param.rc.i_vbv_max_bitrate = super_kbps;
+        param.rc.i_vbv_buffer_size = super_kbps * 2;
+    } else {
+        param.rc.f_rf_constant = 25.0f;
+        param.rc.f_rf_constant_max = 38.0f;
+        if (max_bitrate_kbps > 0) {
+            param.rc.i_vbv_max_bitrate = max_bitrate_kbps;
+            param.rc.i_vbv_buffer_size = max_bitrate_kbps / 2;
+        }
     }
     param.vui.b_fullrange = 1;
     param.vui.i_colorprim = 1;  // BT.709
@@ -64,7 +75,8 @@ bool H264Encoder::init(int32_t width, int32_t height, int32_t fps, int32_t max_b
     param.vui.i_colmatrix = 1;  // BT.709
     param.i_log_level = X264_LOG_WARNING;
 
-    if (x264_param_apply_profile(&param, "baseline") < 0) {
+    const char* profile = super_mode ? "high" : "baseline";
+    if (x264_param_apply_profile(&param, profile) < 0) {
         std::cerr << "[h264] x264_param_apply_profile failed\n";
         shutdown();
         return false;

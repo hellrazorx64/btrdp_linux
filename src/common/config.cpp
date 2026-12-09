@@ -48,6 +48,7 @@ bool load_config_file(const std::string& path, AppConfig& cfg) {
         else if (key == "tls_min_version") cfg.tls_min_version = val;
         else if (key == "max_fps") cfg.max_fps = std::atoi(val.c_str());
         else if (key == "max_bitrate_kbps") cfg.max_bitrate_kbps = std::atoi(val.c_str());
+        else if (key == "graphics_mode") cfg.graphics_mode = val;
         else if (key == "streaming_threshold") cfg.streaming_threshold = std::atof(val.c_str());
         else if (key == "reconstruct_ms") cfg.reconstruct_ms = std::atoi(val.c_str());
         else if (key == "require_auth") cfg.require_auth = (val == "true" || val == "1" || val == "yes");
