@@ -90,15 +90,31 @@ root.lift()
 
 # Cover all secondary monitors with solid black curtains so no desktop is exposed
 curtains = []
-for (mw, mh, mx, my) in monitors[1:]:
-    c = tk.Toplevel(root)
-    c.overrideredirect(True)
-    c.geometry(f"{mw}x{mh}+{mx}+{my}")
-    c.configure(bg="#111318")
-    c.attributes("-topmost", True)
-    c.bind("<Button>", lambda _e: (root.lift(), entry.focus_force()))
-    c.lift()
-    curtains.append(c)
+last_monitors = []
+
+def sync_curtains():
+    global last_monitors
+    mons = get_monitors()
+    if mons == last_monitors:
+        return
+    last_monitors = mons
+    for c in curtains:
+        try:
+            c.destroy()
+        except Exception:
+            pass
+    curtains.clear()
+    for (mw, mh, mx, my) in mons[1:]:
+        c = tk.Toplevel(root)
+        c.overrideredirect(True)
+        c.geometry(f"{mw}x{mh}+{mx}+{my}")
+        c.configure(bg="#111318")
+        c.attributes("-topmost", True)
+        c.bind("<Button>", lambda _e: (root.lift(), entry.focus_force()))
+        c.lift()
+        curtains.append(c)
+
+sync_curtains()
 
 idx = 0
 
@@ -175,13 +191,23 @@ if len(factors) > 1:
               bg="#374151", fg="#ffffff", relief="flat", padx=14, pady=6,
               font=("Sans", 11)).pack(side="left", padx=6)
 
+grabbed = False
+
 def keep_on_top():
+    global grabbed
     try:
+        sync_curtains()
         for c in curtains:
             c.lift()
         root.lift()
         root.attributes("-topmost", True)
-        root.after(1000, keep_on_top)
+        if not grabbed:
+            try:
+                root.grab_set_global()
+                grabbed = True
+            except Exception:
+                pass
+        root.after(500, keep_on_top)
     except Exception:
         pass
 
@@ -193,8 +219,7 @@ root.bind("<Escape>", lambda e: "break")
 root.update()
 root.lift()
 entry.focus_force()
-root.after(150, lambda: (root.grab_set_global(), entry.focus_force()))
-root.after(1000, keep_on_top)
+root.after(200, keep_on_top)
 root.mainloop()
 sys.exit(1)
 PYEOF
