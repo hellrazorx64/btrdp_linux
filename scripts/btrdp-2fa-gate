@@ -62,9 +62,9 @@ except ImportError:
 root = tk.Tk()
 root.title("LinuxRDP 2FA Gate")
 sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+root.overrideredirect(True)
 root.geometry(f"{sw}x{sh}+0+0")
 root.configure(bg="#111318")
-root.attributes("-fullscreen", True)
 root.attributes("-topmost", True)
 root.protocol("WM_DELETE_WINDOW", lambda: None)
 root.lift()
@@ -146,10 +146,16 @@ if len(factors) > 1:
 
 def keep_on_top():
     try:
+        cur_w, cur_h = root.winfo_screenwidth(), root.winfo_screenheight()
+        root.geometry(f"{cur_w}x{cur_h}+0+0")
         root.lift()
         root.attributes("-topmost", True)
+        try:
+            root.grab_set_global()
+        except Exception:
+            pass
         entry.focus_force()
-        root.after(500, keep_on_top)
+        root.after(250, keep_on_top)
     except Exception:
         pass
 
@@ -158,7 +164,8 @@ entry.bind("<KP_Enter>", verify)
 root.bind("<Return>", verify)
 root.bind("<KP_Enter>", verify)
 root.bind("<Escape>", lambda e: "break")
-root.after(100, lambda: (root.grab_set_global(), keep_on_top()))
+root.update_idletasks()
+root.after(50, keep_on_top)
 root.mainloop()
 sys.exit(1)
 PYEOF
