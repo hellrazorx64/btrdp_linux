@@ -5,10 +5,36 @@ set -euo pipefail
 # Covers the entire virtual display (hiding all desktop windows) and grabs input
 # until the user passes their primary (or fallback) 2FA challenge via ctl.sock.
 exec python3 - "$@" <<'PYEOF'
-import os, re, socket, subprocess, sys
+import atexit, os, re, signal, socket, subprocess, sys
 
 CTL_SOCK = "/run/linuxrdp/ctl.sock"
 FORCE_LOCK = "--force" in sys.argv[1:]
+
+# Enforce a single 2FA gate per X display: replace any stale previous instance
+# so multiple gates can never stack and fight over focus/lifting.
+disp_tag = re.sub(r'[^A-Za-z0-9_.-]', '_', os.environ.get("DISPLAY", "0"))
+PID_FILE = f"/tmp/btrdp-2fa-gate-{os.getuid()}-{disp_tag}.pid"
+try:
+    if os.path.exists(PID_FILE):
+        old_pid = int(open(PID_FILE).read().strip())
+        if old_pid != os.getpid():
+            os.kill(old_pid, signal.SIGTERM)
+except Exception:
+    pass
+try:
+    with open(PID_FILE, "w") as f:
+        f.write(str(os.getpid()))
+except Exception:
+    pass
+
+def _cleanup_pid():
+    try:
+        if os.path.exists(PID_FILE) and open(PID_FILE).read().strip() == str(os.getpid()):
+            os.remove(PID_FILE)
+    except Exception:
+        pass
+
+atexit.register(_cleanup_pid)
 
 def ctl_send(msg: str) -> str:
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -88,23 +114,28 @@ root.attributes("-topmost", True)
 root.protocol("WM_DELETE_WINDOW", lambda: None)
 root.lift()
 
-# Cover all secondary monitors with solid black curtains so no desktop is exposed
+# Cover all monitors EXCEPT the one currently hosting the 2FA modal
 curtains = []
-last_monitors = []
+last_state = None
 
 def sync_curtains():
-    global last_monitors
+    global last_state
     mons = get_monitors()
-    if mons == last_monitors:
+    rx = root.winfo_x() + root.winfo_width() // 2
+    ry = root.winfo_y() + root.winfo_height() // 2
+    state = (tuple(mons), rx // 100, ry // 100)
+    if state == last_state:
         return
-    last_monitors = mons
+    last_state = state
     for c in curtains:
         try:
             c.destroy()
         except Exception:
             pass
     curtains.clear()
-    for (mw, mh, mx, my) in mons[1:]:
+    for (mw, mh, mx, my) in mons:
+        if mx <= rx < mx + mw and my <= ry < my + mh:
+            continue
         c = tk.Toplevel(root)
         c.overrideredirect(True)
         c.geometry(f"{mw}x{mh}+{mx}+{my}")
@@ -113,8 +144,6 @@ def sync_curtains():
         c.bind("<Button>", lambda _e: (root.lift(), entry.focus_force()))
         c.lift()
         curtains.append(c)
-
-sync_curtains()
 
 idx = 0
 
@@ -217,6 +246,7 @@ root.bind("<Return>", verify)
 root.bind("<KP_Enter>", verify)
 root.bind("<Escape>", lambda e: "break")
 root.update()
+sync_curtains()
 root.lift()
 entry.focus_force()
 root.after(200, keep_on_top)
