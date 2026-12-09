@@ -98,14 +98,12 @@ bool ClipboardChannel::start(HANDLE vcm, rdpContext* rdp_ctx, const std::string&
     ctx_->rdpcontext = rdp_ctx;
     ctx_->custom = this;
     ctx_->useLongFormatNames = TRUE;
-    ctx_->streamFileClipEnabled = TRUE;
-    ctx_->fileClipNoFilePaths = TRUE;
+    ctx_->streamFileClipEnabled = FALSE;
+    ctx_->fileClipNoFilePaths = FALSE;
     ctx_->ClientCapabilities = on_client_caps;
     ctx_->ClientFormatList = on_client_format_list;
     ctx_->ClientFormatDataRequest = on_client_format_data_request;
     ctx_->ClientFormatDataResponse = on_client_format_data_response;
-    ctx_->ClientFileContentsRequest = on_client_file_contents_request;
-    ctx_->ClientFileContentsResponse = on_client_file_contents_response;
 
     if (ctx_->Start(ctx_) != CHANNEL_RC_OK) {
         cliprdr_server_context_free(ctx_);
@@ -119,9 +117,7 @@ bool ClipboardChannel::start(HANDLE vcm, rdpContext* rdp_ctx, const std::string&
     gen.capabilitySetType = CB_CAPSTYPE_GENERAL;
     gen.capabilitySetLength = 12;
     gen.version = CB_CAPS_VERSION_2;
-    gen.generalFlags = CB_USE_LONG_FORMAT_NAMES |
-                       CB_STREAM_FILECLIP_ENABLED |
-                       CB_FILECLIP_NO_FILE_PATHS;
+    gen.generalFlags = CB_USE_LONG_FORMAT_NAMES;
     caps.cCapabilitiesSets = 1;
     caps.capabilitySets = reinterpret_cast<CLIPRDR_CAPABILITY_SET*>(&gen);
     ctx_->ServerCapabilities(ctx_, &caps);
@@ -132,7 +128,7 @@ bool ClipboardChannel::start(HANDLE vcm, rdpContext* rdp_ctx, const std::string&
 
     running_ = true;
     watch_thread_ = std::thread(&ClipboardChannel::watch_x11_clipboard, this);
-    std::cout << "[cliprdr] Clipboard channel started (bi-directional text + file copy/paste)\n";
+    std::cout << "[cliprdr] Clipboard channel started (dedicated text copy/paste)\n";
     return true;
 }
 
@@ -171,32 +167,24 @@ UINT ClipboardChannel::on_client_format_list(CliprdrServerContext* ctx, const CL
         self->current_out_file_.close();
     }
 
-    UINT32 file_fmt_id = 0;
-    bool has_text = false;
+    bool has_unicode = false;
+    bool has_ansi = false;
     for (UINT32 i = 0; i < list->numFormats; ++i) {
         const auto& f = list->formats[i];
-        if (f.formatName && std::strcmp(f.formatName, "FileGroupDescriptorW") == 0) {
-            file_fmt_id = f.formatId;
-        } else if (f.formatId == CF_UNICODETEXT) {
-            has_text = true;
+        if (f.formatId == CF_UNICODETEXT) {
+            has_unicode = true;
+        } else if (f.formatId == CF_TEXT) {
+            has_ansi = true;
         }
     }
 
-    if (file_fmt_id != 0) {
-        self->client_file_format_id_ = file_fmt_id;
-        self->pending_request_format_ = file_fmt_id;
+    if (has_unicode || has_ansi) {
+        UINT32 req_fmt = has_unicode ? CF_UNICODETEXT : CF_TEXT;
+        self->pending_request_format_ = req_fmt;
         CLIPRDR_FORMAT_DATA_REQUEST req{};
         req.common.msgType = CB_FORMAT_DATA_REQUEST;
-        req.requestedFormatId = file_fmt_id;
-        return ctx->ServerFormatDataRequest(ctx, &req);
-    }
-
-    if (has_text) {
-        self->pending_request_format_ = CF_UNICODETEXT;
-        CLIPRDR_FORMAT_DATA_REQUEST req{};
-        req.common.msgType = CB_FORMAT_DATA_REQUEST;
-        req.requestedFormatId = CF_UNICODETEXT;
-        return ctx->ServerFormatDataRequest(ctx, &req);
+        req.requestedFormatId = req_fmt;
+        (void)ctx->ServerFormatDataRequest(ctx, &req);
     }
     return CHANNEL_RC_OK;
 }
@@ -536,39 +524,9 @@ void ClipboardChannel::write_x11_file_uris(const std::vector<std::string>& paths
 
 void ClipboardChannel::watch_x11_clipboard() {
     while (running_) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(450));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
         if (!running_ || !ctx_) break;
-        if (downloading_files_) continue;
 
-        // Check for copied files first (text/uri-list).
-        auto uris = read_x11_file_uris();
-        if (!uris.empty()) {
-            std::string sig;
-            for (const auto& u : uris) sig += u + "\n";
-            bool changed = false;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                if (sig != last_uri_sig_) {
-                    last_uri_sig_ = sig;
-                    local_files_ = uris;
-                    changed = true;
-                }
-            }
-            if (changed) {
-                char fmt_name[] = "FileGroupDescriptorW";
-                CLIPRDR_FORMAT fmt{};
-                fmt.formatId = kServerFileFormatId;
-                fmt.formatName = fmt_name;
-                CLIPRDR_FORMAT_LIST list{};
-                list.common.msgType = CB_FORMAT_LIST;
-                list.numFormats = 1;
-                list.formats = &fmt;
-                ctx_->ServerFormatList(ctx_, &list);
-                continue;
-            }
-        }
-
-        // Otherwise check text clipboard.
         std::string current = read_x11_clipboard();
         bool changed = false;
         {
@@ -579,13 +537,14 @@ void ClipboardChannel::watch_x11_clipboard() {
             }
         }
         if (changed) {
-            CLIPRDR_FORMAT fmt{};
-            fmt.formatId = CF_UNICODETEXT;
+            CLIPRDR_FORMAT fmts[2]{};
+            fmts[0].formatId = CF_UNICODETEXT;
+            fmts[1].formatId = CF_TEXT;
             CLIPRDR_FORMAT_LIST list{};
             list.common.msgType = CB_FORMAT_LIST;
-            list.numFormats = 1;
-            list.formats = &fmt;
-            ctx_->ServerFormatList(ctx_, &list);
+            list.numFormats = 2;
+            list.formats = fmts;
+            (void)ctx_->ServerFormatList(ctx_, &list);
         }
     }
 }
