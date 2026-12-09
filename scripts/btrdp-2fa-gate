@@ -5,7 +5,7 @@ set -euo pipefail
 # Covers the entire virtual display (hiding all desktop windows) and grabs input
 # until the user passes their primary (or fallback) 2FA challenge via ctl.sock.
 exec python3 - "$@" <<'PYEOF'
-import os, socket, sys
+import os, re, socket, subprocess, sys
 
 CTL_SOCK = "/run/linuxrdp/ctl.sock"
 FORCE_LOCK = "--force" in sys.argv[1:]
@@ -59,15 +59,46 @@ except ImportError:
         if code and ctl_send(f"2FA_VERIFY {code} {idx}").startswith("OK"):
             sys.exit(0)
 
+def get_monitors():
+    try:
+        out = subprocess.check_output(["xrandr", "--listmonitors"], text=True, stderr=subprocess.DEVNULL)
+        mons = []
+        for line in out.splitlines():
+            m = re.search(r'(\d+)/\d+x(\d+)/\d+\+(-?\d+)\+(-?\d+)', line)
+            if m:
+                mons.append(tuple(int(v) for v in m.groups()))
+        if mons:
+            return mons
+    except Exception:
+        pass
+    return []
+
 root = tk.Tk()
 root.title("LinuxRDP 2FA Gate")
-sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-root.overrideredirect(True)
-root.geometry(f"{sw}x{sh}+0+0")
+monitors = get_monitors()
+if monitors:
+    mw, mh, mx, my = monitors[0]
+    root.geometry(f"{mw}x{mh}+{mx}+{my}")
+else:
+    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+    root.geometry(f"{sw}x{sh}+0+0")
 root.configure(bg="#111318")
+root.attributes("-fullscreen", True)
 root.attributes("-topmost", True)
 root.protocol("WM_DELETE_WINDOW", lambda: None)
 root.lift()
+
+# Cover all secondary monitors with solid black curtains so no desktop is exposed
+curtains = []
+for (mw, mh, mx, my) in monitors[1:]:
+    c = tk.Toplevel(root)
+    c.overrideredirect(True)
+    c.geometry(f"{mw}x{mh}+{mx}+{my}")
+    c.configure(bg="#111318")
+    c.attributes("-topmost", True)
+    c.bind("<Button>", lambda _e: (root.lift(), entry.focus_force()))
+    c.lift()
+    curtains.append(c)
 
 idx = 0
 
@@ -144,22 +175,13 @@ if len(factors) > 1:
               bg="#374151", fg="#ffffff", relief="flat", padx=14, pady=6,
               font=("Sans", 11)).pack(side="left", padx=6)
 
-last_size = (sw, sh)
-
 def keep_on_top():
-    global last_size
     try:
-        cur_w, cur_h = root.winfo_screenwidth(), root.winfo_screenheight()
-        if (cur_w, cur_h) != last_size:
-            last_size = (cur_w, cur_h)
-            root.geometry(f"{cur_w}x{cur_h}+0+0")
+        for c in curtains:
+            c.lift()
         root.lift()
-        try:
-            root.grab_set_global()
-        except Exception:
-            pass
-        entry.focus_force()
-        root.after(500, keep_on_top)
+        root.attributes("-topmost", True)
+        root.after(1000, keep_on_top)
     except Exception:
         pass
 
@@ -170,7 +192,9 @@ root.bind("<KP_Enter>", verify)
 root.bind("<Escape>", lambda e: "break")
 root.update()
 root.lift()
-root.after(50, keep_on_top)
+entry.focus_force()
+root.after(150, lambda: (root.grab_set_global(), entry.focus_force()))
+root.after(1000, keep_on_top)
 root.mainloop()
 sys.exit(1)
 PYEOF
