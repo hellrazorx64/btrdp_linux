@@ -45,6 +45,7 @@ bool load_config_file(const std::string& path, AppConfig& cfg) {
         else if (key == "cert") cfg.cert_file = val;
         else if (key == "key") cfg.key_file = val;
         else if (key == "nla_sam_file") cfg.nla_sam_file = val;
+        else if (key == "tls_min_version") cfg.tls_min_version = val;
         else if (key == "max_fps") cfg.max_fps = std::atoi(val.c_str());
         else if (key == "max_bitrate_kbps") cfg.max_bitrate_kbps = std::atoi(val.c_str());
         else if (key == "streaming_threshold") cfg.streaming_threshold = std::atof(val.c_str());

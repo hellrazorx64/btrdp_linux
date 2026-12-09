@@ -31,16 +31,42 @@ Usage:
   btrdp 2fa-disable                 Disable 2FA for your session
   btrdp 2fa-enable                  Re-enable 2FA for your session
   btrdp lock                        Lock your active session behind the 2FA screen
-  btrdp drop [dir]                  Start HTTPS drag-and-drop file transfer (default: ~/Downloads)
+  btrdp drop [-p PORT] [-f FOLDER]  Start HTTPS drag-and-drop file transfer (default: 8443, ~/Downloads)
   btrdp status                      Show linuxrdp service status
   btrdp restart                     Restart linuxrdp service (requires sudo)
   btrdp logs [lines]                Show recent linuxrdp logs (default: 30)
   btrdp audit [lines]               Show /var/log/linuxrdp/audit.log (default: 30)
+
+Run 'btrdp <command> -h' for command-specific help.
 EOF
 }
 
 cmd="${1:-help}"
 shift || true
+
+if [[ "$cmd" == "-h" || "$cmd" == "--help" || "$cmd" == "help" ]]; then
+    usage
+    exit 0
+fi
+
+# Per-subcommand -h / --help (drop handles its own argparse -h)
+if [[ "$cmd" != "drop" && ( "${1:-}" == "-h" || "${1:-}" == "--help" ) ]]; then
+    case "$cmd" in
+        set-password) echo "Usage: btrdp set-password [username]  (non-sudo users can update their own password)" ;;
+        2fa-add)      echo "Usage: btrdp 2fa-add                  (interactive TOTP QR code or YubiKey enrollment)" ;;
+        2fa-list)     echo "Usage: btrdp 2fa-list [username]      (list enrolled 2FA methods in priority order)" ;;
+        2fa-set)      echo "Usage: btrdp 2fa-set <idx1> [idx2...] (reorder 2FA priority, e.g. 'btrdp 2fa-set 2 1')" ;;
+        2fa-disable)  echo "Usage: btrdp 2fa-disable [username]   (disable 2FA gate for your session)" ;;
+        2fa-enable)   echo "Usage: btrdp 2fa-enable [username]    (re-enable 2FA gate for your session)" ;;
+        lock)         echo "Usage: btrdp lock                     (lock active RDP session behind 2FA screen)" ;;
+        status)       echo "Usage: btrdp status                   (show systemd service status)" ;;
+        restart)      echo "Usage: btrdp restart                  (restart linuxrdp service; requires sudo)" ;;
+        logs)         echo "Usage: btrdp logs [lines]             (show last N journalctl lines; default 30)" ;;
+        audit)        echo "Usage: btrdp audit [lines]            (show last N lines of /var/log/linuxrdp/audit.log)" ;;
+        *)            usage ;;
+    esac
+    exit 0
+fi
 
 case "$cmd" in
     set-password)
@@ -150,7 +176,7 @@ case "$cmd" in
         ;;
 
     drop)
-        exec /usr/local/bin/btrdp-drop "${1:-$HOME/Downloads}"
+        exec /usr/local/bin/btrdp-drop "$@"
         ;;
 
     status)

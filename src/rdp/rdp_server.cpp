@@ -1017,6 +1017,8 @@ void handle_peer_thread(freerdp_peer* client, ServerConfig config, SessionLaunch
     }
     freerdp_settings_set_pointer_len(settings, FreeRDP_RdpServerCertificate, cert, 1);
     freerdp_settings_set_pointer_len(settings, FreeRDP_RdpServerRsaKey, key, 1);
+    UINT16 tls_min = (config.tls_min_version == "1.2") ? 0x0303 : 0x0304; // TLS 1.2 vs TLS 1.3
+    freerdp_settings_set_uint16(settings, FreeRDP_TLSMinVersion, tls_min);
     freerdp_settings_set_bool(settings, FreeRDP_RdpSecurity, FALSE);
     bool sam_configured = !config.nla_sam_file.empty();
     bool sam_exists = sam_configured && std::filesystem::exists(config.nla_sam_file);

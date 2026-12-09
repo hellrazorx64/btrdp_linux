@@ -21,6 +21,7 @@ struct AppConfig {
     std::string cert_file = "certs/server.crt";
     std::string key_file = "certs/server.key";
     std::string nla_sam_file = "/etc/linuxrdp/sam";
+    std::string tls_min_version = "1.3"; // "1.3" (strict) or "1.2" (compatibility mode)
 
     int32_t max_fps = 60;
     int32_t max_bitrate_kbps = 3000; // Per-monitor VBV cap for low upload speeds
