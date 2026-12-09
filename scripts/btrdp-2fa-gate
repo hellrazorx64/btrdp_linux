@@ -4,10 +4,11 @@ set -euo pipefail
 # Fullscreen, unbypassable 2FA lock gate for LinuxRDP.
 # Covers the entire virtual display (hiding all desktop windows) and grabs input
 # until the user passes their primary (or fallback) 2FA challenge via ctl.sock.
-exec python3 - <<'PYEOF'
+exec python3 - "$@" <<'PYEOF'
 import os, socket, sys
 
 CTL_SOCK = "/run/linuxrdp/ctl.sock"
+FORCE_LOCK = "--force" in sys.argv[1:]
 
 def ctl_send(msg: str) -> str:
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -23,7 +24,7 @@ def ctl_send(msg: str) -> str:
     return out.decode(errors="replace")
 
 try:
-    if ctl_send("2FA_IS_TRUSTED").startswith("OK"):
+    if not FORCE_LOCK and ctl_send("2FA_IS_TRUSTED").startswith("OK"):
         sys.exit(0)
     list_out = ctl_send("2FA_LIST")
 except Exception:

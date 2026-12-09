@@ -30,6 +30,7 @@ Usage:
   btrdp 2fa-set <idx1> [idx2 ...]   Set 2FA priority order (e.g. 'btrdp 2fa-set 2 1')
   btrdp 2fa-disable                 Disable 2FA for your session
   btrdp 2fa-enable                  Re-enable 2FA for your session
+  btrdp lock                        Lock your active session behind the 2FA screen
   btrdp status                      Show linuxrdp service status
   btrdp restart                     Restart linuxrdp service (requires sudo)
   btrdp logs [lines]                Show recent linuxrdp logs (default: 30)
@@ -136,6 +137,15 @@ case "$cmd" in
 
     2fa-enable)
         ctl_send "2FA_ENABLE ${1:-}"
+        ;;
+
+    lock)
+        ctl_send "2FA_UNTRUST" >/dev/null 2>&1 || true
+        if [[ -z "${DISPLAY:-}" ]]; then
+            echo "Error: DISPLAY is not set (run 'btrdp lock' from inside your RDP session)."
+            exit 1
+        fi
+        exec /usr/local/bin/btrdp-2fa-gate --force
         ;;
 
     status)

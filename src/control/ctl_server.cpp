@@ -309,6 +309,13 @@ std::string ControlServer::handle_command(
         return "NO";
     }
 
+    if (cmd == "2FA_UNTRUST") {
+        std::lock_guard<std::mutex> lock(trust_mutex_);
+        trusted_until_.erase(caller_user);
+        audit_log("SESSION_LOCK", get_user_ip(caller_user), caller_user);
+        return "OK locked";
+    }
+
     if (cmd == "SET_PASSWORD") {
         std::string sam_line, req_user;
         iss >> sam_line >> req_user;
