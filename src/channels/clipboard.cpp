@@ -98,8 +98,8 @@ bool ClipboardChannel::start(HANDLE vcm, rdpContext* rdp_ctx, const std::string&
     ctx_->rdpcontext = rdp_ctx;
     ctx_->custom = this;
     ctx_->useLongFormatNames = TRUE;
-    ctx_->streamFileClipEnabled = FALSE;
-    ctx_->fileClipNoFilePaths = FALSE;
+    ctx_->streamFileClipEnabled = TRUE;
+    ctx_->fileClipNoFilePaths = TRUE;
     ctx_->ClientCapabilities = on_client_caps;
     ctx_->ClientFormatList = on_client_format_list;
     ctx_->ClientFormatDataRequest = on_client_format_data_request;
@@ -119,7 +119,9 @@ bool ClipboardChannel::start(HANDLE vcm, rdpContext* rdp_ctx, const std::string&
     gen.capabilitySetType = CB_CAPSTYPE_GENERAL;
     gen.capabilitySetLength = 12;
     gen.version = CB_CAPS_VERSION_2;
-    gen.generalFlags = CB_USE_LONG_FORMAT_NAMES;
+    gen.generalFlags = CB_USE_LONG_FORMAT_NAMES |
+                       CB_STREAM_FILECLIP_ENABLED |
+                       CB_FILECLIP_NO_FILE_PATHS;
     caps.cCapabilitiesSets = 1;
     caps.capabilitySets = reinterpret_cast<CLIPRDR_CAPABILITY_SET*>(&gen);
     ctx_->ServerCapabilities(ctx_, &caps);
@@ -130,7 +132,7 @@ bool ClipboardChannel::start(HANDLE vcm, rdpContext* rdp_ctx, const std::string&
 
     running_ = true;
     watch_thread_ = std::thread(&ClipboardChannel::watch_x11_clipboard, this);
-    std::cout << "[cliprdr] Clipboard channel started (text copy/paste)\n";
+    std::cout << "[cliprdr] Clipboard channel started (bi-directional text + file copy/paste)\n";
     return true;
 }
 
@@ -452,7 +454,13 @@ UINT ClipboardChannel::on_client_file_contents_response(
     req.nPositionLow = static_cast<UINT32>(rf.offset & 0xFFFFFFFFULL);
     req.nPositionHigh = static_cast<UINT32>((rf.offset >> 32) & 0xFFFFFFFFULL);
     req.cbRequested = to_read;
-    return ctx->ServerFileContentsRequest(ctx, &req);
+    UINT rc = ctx->ServerFileContentsRequest(ctx, &req);
+    if (rc != CHANNEL_RC_OK) {
+        std::cerr << "[cliprdr] ServerFileContentsRequest failed (rc=" << rc << "), aborting file transfer\n";
+        self->downloading_files_ = false;
+        if (self->current_out_file_.is_open()) self->current_out_file_.close();
+    }
+    return CHANNEL_RC_OK;
 }
 
 std::string ClipboardChannel::read_x11_clipboard() const {
